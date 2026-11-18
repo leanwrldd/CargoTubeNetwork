@@ -1,5 +1,6 @@
 #include "CargoTubeWorldModule.h"
 
+#include "CargoTubeCommand.h"
 #include "CargoTubeNetwork.h"
 #include "FGRecipe.h"
 #include "FGRecipeManager.h"
@@ -14,6 +15,7 @@ UCargoTubeWorldModule::UCargoTubeWorldModule()
 {
 	// Without this SML never instantiates a native module, and silently so.
 	bRootModule = true;
+	mChatCommands.Add(ACargoTubeCommand::StaticClass());
 }
 
 void UCargoTubeWorldModule::DispatchLifecycleEvent(ELifecyclePhase phase)

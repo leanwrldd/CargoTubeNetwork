@@ -21,6 +21,18 @@ class CARGOTUBENETWORK_API ACargoTubeBuildable : public AFGBuildablePipeBase
 public:
 	ACargoTubeBuildable();
 
+	/** End connection 0 or 1 (spline start / end). */
+	UFGPipeConnectionComponentBase* GetTubeConnection(int32 end) const { return end == 0 ? mConnection0 : mConnection1; }
+
+	/** The tube connected at end 0 or 1, and which of its ends that is. Null if nothing is connected. */
+	ACargoTubeBuildable* GetNeighbour(int32 end, int32& out_theirEnd) const;
+
+	/** Length of the tube along its spline. */
+	float GetTubeLength() const;
+
+	/** World location and travel direction at a distance along the spline. */
+	void GetPointAtDistance(float distance, FVector& out_location, FVector& out_direction) const;
+
 protected:
 	/** Vanilla builds 1.5 m clearance boxes along the spline; widen them to the tube's size. */
 	virtual void GenerateCachedClearanceData(TArray<FFGClearanceData>& out_clearanceData) override;
