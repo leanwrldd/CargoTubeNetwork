@@ -4,6 +4,7 @@
 #include "CargoTubeConstants.h"
 #include "CargoTubeHologram.h"
 #include "FGClearanceData.h"
+#include "CargoTubeNetwork.h"
 
 ACargoTubeBuildable::ACargoTubeBuildable()
 {
@@ -16,6 +17,27 @@ ACargoTubeBuildable::ACargoTubeBuildable()
 
 	mMeshLength = CargoTube::MeshSegmentLengthCm;
 	mHologramClass = ACargoTubeHologram::StaticClass();
+}
+
+void ACargoTubeBuildable::BeginPlay()
+{
+	Super::BeginPlay();
+	// Repair: a cargo tube end must only ever be linked to another cargo tube or a snap-only support.
+	// Vanilla SetConnection links both sides without asking our CanConnectTo, so a save can hold a link
+	// to something else, and a fluid pipe network reaching a tube crashes the pipe subsystem's rebuild.
+	// BeginPlay runs before that subsystem's first rebuild after loading.
+	for (int32 end = 0; end < 2; ++end)
+	{
+		UFGPipeConnectionComponentBase* mine = GetTubeConnection(end);
+		UFGPipeConnectionComponentBase* other = IsValid(mine) ? mine->GetConnection() : nullptr;
+		if (!other) continue;
+		const AActor* owner = other->GetOwner();
+		const bool allowed = UCargoTubeConnectionComponent::IsAllowedPartner(other);
+		UE_LOG(LogCargoTube, Log, TEXT("%s end %d linked to %s (%s) on %s (%s)%s"), *GetName(), end, *other->GetName(),
+			*other->GetClass()->GetName(), owner ? *owner->GetName() : TEXT("?"), owner ? *owner->GetClass()->GetName() : TEXT("?"),
+			allowed ? TEXT("") : TEXT(" -> NOT ALLOWED, clearing"));
+		if (!allowed) mine->ClearConnection();
+	}
 }
 
 ACargoTubeBuildable* ACargoTubeBuildable::GetNeighbour(int32 end, int32& out_theirEnd) const

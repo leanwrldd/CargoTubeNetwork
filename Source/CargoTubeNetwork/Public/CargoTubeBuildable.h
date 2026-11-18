@@ -21,6 +21,8 @@ class CARGOTUBENETWORK_API ACargoTubeBuildable : public AFGBuildablePipeBase
 public:
 	ACargoTubeBuildable();
 
+	virtual void BeginPlay() override;
+
 	/** End connection 0 or 1 (spline start / end). */
 	UFGPipeConnectionComponentBase* GetTubeConnection(int32 end) const { return end == 0 ? mConnection0 : mConnection1; }
 
