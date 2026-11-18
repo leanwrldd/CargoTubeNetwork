@@ -20,20 +20,12 @@ class CARGOTUBENETWORK_API ACargoTubeHologram : public AFGPipelineHologram
 public:
 	ACargoTubeHologram();
 
-	virtual void SetHologramLocationAndRotation(const FHitResult& hitResult) override;
-	virtual bool TrySnapToActor(const FHitResult& hitResult) override;
-
-protected:
-	virtual void CheckValidPlacement() override;
-
 private:
-	/**
-	 * The vanilla pipe hologram always spawns hypertube-sized support poles as children and cannot
-	 * run without them (SetHologramLocationAndRotation dereferences them unchecked), so instead of
-	 * removing them we keep them disabled: hidden, not charged, not built. Vanilla does the same
-	 * when a pipe snaps to an existing connection. Until the tube has its own 6 m support it floats.
-	 */
-	void DisableSupportChildren();
+	// Supports: the vanilla pipe hologram's first build step IS its support pole, and
+	// SetHologramLocationAndRotation dereferences the pole children unchecked, so they must stay.
+	// Holo_CargoTube points mDefaultPipelineSupportRecipe at our own Recipe_CargoTubeSupport
+	// (tube-sized pole heights, no vertical tilt) instead. Disabling the poles (tried in 186f7c4)
+	// made the hologram invisible and unplaceable ("Pipe must snap to a Pipe Support...").
 
 	/** Before the first click, keep the preview stub a straight, level piece so rotating it cannot twist the mesh. */
 	void StraightenStartStub();

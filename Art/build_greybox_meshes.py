@@ -28,7 +28,10 @@ def constant(name):
 
 STATION = (constant("StationLengthCm"), constant("StationDepthCm"), constant("StationHeightCm"))
 POD_LENGTH, POD_DIAMETER = constant("PodLengthCm"), constant("PodDiameterCm")
-print(f"CTN-BLENDER: station {STATION}, pod {POD_LENGTH:.0f} x {POD_DIAMETER:.0f}")
+SUPPORT_HEIGHTS = [constant("SupportMinHeightCm") + i * constant("SupportHeightStepCm")
+                   for i in range(int(constant("SupportVariationCount")))]
+SUPPORT_WIDTH = constant("SupportColumnWidthCm")
+print(f"CTN-BLENDER: station {STATION}, pod {POD_LENGTH:.0f} x {POD_DIAMETER:.0f}, supports {SUPPORT_HEIGHTS}")
 
 
 def export(obj, name):
@@ -75,3 +78,15 @@ for f in bm.faces:
 bm.to_mesh(mesh)
 bm.free()
 export(obj, "SM_CargoPod_Greybox")
+
+# Support columns: square column standing on its origin, one per pole height (SupportMinHeightCm...).
+for h in SUPPORT_HEIGHTS:
+    name = f"SM_CargoTubeSupport_{int(round(h))}"
+    obj, mesh = new_object(name)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bmesh.ops.scale(bm, vec=(SUPPORT_WIDTH, SUPPORT_WIDTH, h), verts=bm.verts)
+    bmesh.ops.translate(bm, vec=(0, 0, h / 2), verts=bm.verts)
+    bm.to_mesh(mesh)
+    bm.free()
+    export(obj, name)

@@ -3,8 +3,6 @@
 #include "CargoTubeBuildable.h"
 #include "CargoTubeConstants.h"
 #include "CargoTubeNetwork.h"
-#include "Hologram/FGPipelinePoleHologram.h"
-#include "Hologram/FGWallAttachmentHologram.h"
 
 ACargoTubeHologram::ACargoTubeHologram()
 {
@@ -29,34 +27,6 @@ const TCHAR* ACargoTubeHologram::ValidateSpline(const TArray<FSplinePointData>& 
 	}
 	if (chord > CargoTube::MaxSplineChordLengthCm) return TEXT("spline far too long");
 	return nullptr;
-}
-
-void ACargoTubeHologram::SetHologramLocationAndRotation(const FHitResult& hitResult)
-{
-	Super::SetHologramLocationAndRotation(hitResult);
-	DisableSupportChildren();
-}
-
-bool ACargoTubeHologram::TrySnapToActor(const FHitResult& hitResult)
-{
-	const bool snapped = Super::TrySnapToActor(hitResult);
-	DisableSupportChildren();
-	return snapped;
-}
-
-void ACargoTubeHologram::CheckValidPlacement()
-{
-	DisableSupportChildren();
-	Super::CheckValidPlacement();
-}
-
-void ACargoTubeHologram::DisableSupportChildren()
-{
-	for (int32 i = 0; i < 2; ++i)
-	{
-		if (AFGHologram* pole = mChildPoleHologram[i]; pole && !pole->IsDisabled()) pole->SetDisabled(true);
-		if (AFGHologram* wall = mChildWallPoleHologram[i]; wall && !wall->IsDisabled()) wall->SetDisabled(true);
-	}
 }
 
 void ACargoTubeHologram::StraightenStartStub()

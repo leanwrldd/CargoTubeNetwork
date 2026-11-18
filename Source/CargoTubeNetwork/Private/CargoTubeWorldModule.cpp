@@ -11,6 +11,7 @@
 static const TCHAR* RecipePaths[] = {
 	TEXT("/CargoTubeNetwork/Recipe_CargoTube.Recipe_CargoTube_C"),
 	TEXT("/CargoTubeNetwork/Recipe_CargoTubeStation.Recipe_CargoTubeStation_C"),
+	TEXT("/CargoTubeNetwork/Recipe_CargoTubeSupport.Recipe_CargoTubeSupport_C"),   // the tube hologram spawns it as its start pole
 };
 static const TCHAR* HypertubeRecipePath = TEXT("/Game/FactoryGame/Recipes/Buildings/Recipe_PipeHyper.Recipe_PipeHyper_C");
 

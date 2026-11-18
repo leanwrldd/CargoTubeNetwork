@@ -178,11 +178,61 @@ mesh.set_material(0, mat)
 save(mesh)
 add_box_collision(mesh)
 
-# --- Hologram: native ACargoTubeHologram, with the hypertube's build modes and supports -------
+# --- Support: our own pole, so the pipe hologram's start step (which IS the pole) works --------
+# Blueprint children of the vanilla Hypertube support (building) and pipeline support (hologram),
+# so all the pole behaviour is vanilla; only the heights, meshes, tilt and cost are ours.
+VANILLA_SUPPORT = "/Game/FactoryGame/Buildable/Factory/PipeHyperSupport/Build_PipeHyperSupport.Build_PipeHyperSupport_C"
+VANILLA_SUPPORT_HOLO = "/Game/FactoryGame/Buildable/Factory/-Shared/Holo_PipelineSupport.Holo_PipelineSupport_C"
+VANILLA_SUPPORT_RECIPE = "/Game/FactoryGame/Recipes/Buildings/Recipe_PipeHyperSupport.Recipe_PipeHyperSupport_C"
+SUPPORT_COST = [  # DESIGN.md "Costs"
+    ("/Game/FactoryGame/Resource/Parts/SteelPlate/Desc_SteelPlate.Desc_SteelPlate_C", 2),   # Steel Beam
+    ("/Game/FactoryGame/Resource/Parts/Cement/Desc_Cement.Desc_Cement_C", 4),               # Concrete
+]
+support_heights = [constant("SupportMinHeightCm") + i * constant("SupportHeightStepCm")
+                   for i in range(int(constant("SupportVariationCount")))]
+support_w = constant("SupportColumnWidthCm")
+vanilla_support = unreal.get_default_object(unreal.load_class(None, VANILLA_SUPPORT))
+log("vanilla support variations: " + ", ".join(
+    f"{v.get_editor_property('height'):.0f}" for v in vanilla_support.get_editor_property("m_pole_variations")))
+
+variations = []
+for hgt in support_heights:
+    name = f"SM_CargoTubeSupport_{int(round(hgt))}"
+    if find(f"{ROOT}/Mesh/{name}") is not None:
+        lib.delete_asset(f"{ROOT}/Mesh/{name}")
+    col = import_mesh(name)
+    col.set_material(0, mat)
+    save(col)
+    add_box_collision(col)
+    # PoleVariation's fields are EditDefaultsOnly, so Python can't set them one by one; import_text can.
+    top = hgt - constant("OuterDiameterCm") / 2
+    v = unreal.PoleVariation()
+    v.import_text(f'(StaticMesh="{col.get_path_name()}",Height={hgt},'
+                  f"Clearance=(Type=CT_Default,ClearanceBox=(Min=(X={-support_w / 2},Y={-support_w / 2},Z=0),"
+                  f"Max=(X={support_w / 2},Y={support_w / 2},Z={top}),IsValid=True)))")
+    variations.append(v)
+
+support_holo = create_blueprint("Holo_CargoTubeSupport", unreal.load_class(None, VANILLA_SUPPORT_HOLO))
+unreal.BlueprintEditorLibrary.compile_blueprint(support_holo)
+set_props(cdo(support_holo), {"m_can_adjust_vertical_angle": False})   # tilting the start folded the 16 m mesh
+save(support_holo)
+
+support_bp = create_blueprint("Build_CargoTubeSupport", unreal.load_class(None, VANILLA_SUPPORT))
+unreal.BlueprintEditorLibrary.compile_blueprint(support_bp)
+set_props(cdo(support_bp), {
+    "m_pole_variations": variations,
+    "m_hologram_class": support_holo.generated_class(),
+    "m_display_name": unreal.Text("Cargo Tube Support"),
+    "m_description": unreal.Text("Greybox support pole for cargo tubes. Placed automatically at the start and end of a tube."),
+})
+save(support_bp)
+# Descriptor and recipe need the subcategory and icon, made below ("Support descriptor").
+
+# --- Hologram: native ACargoTubeHologram, with the hypertube's build modes ---------------------
 vanilla_holo = unreal.get_default_object(unreal.load_class(None, VANILLA_HOLO))
 holo_bp = create_blueprint("Holo_CargoTube", unreal.load_class(None, f"/Script/{MOD}.CargoTubeHologram"))
 unreal.BlueprintEditorLibrary.compile_blueprint(holo_bp)
-copy = ["m_default_pipeline_support_recipe", "m_default_pipeline_wall_support_recipe",
+copy = ["m_default_pipeline_wall_support_recipe",
         "m_build_mode_auto", "m_build_mode_auto2d", "m_build_mode_noodle", "m_build_mode_horz_to_vert",
         "m_build_mode_curve", "m_build_mode_straight"]
 set_props(cdo(holo_bp), {p: vanilla_holo.get_editor_property(p) for p in copy})
@@ -230,6 +280,49 @@ set_props(cdo(desc_bp), {
     "m_menu_priority": 1.0,
 })
 save(desc_bp)
+
+# --- Support descriptor and recipe (the hologram's start pole) --------------------------------
+support_desc = create_blueprint("Desc_CargoTubeSupport", unreal.load_class(None, "/Script/FactoryGame.FGBuildingDescriptor"))
+unreal.BlueprintEditorLibrary.compile_blueprint(support_desc)
+set_props(cdo(support_desc), {
+    "m_buildable_class": support_bp.generated_class(),
+    "m_display_name": unreal.Text("Cargo Tube Support"),
+    "m_description": unreal.Text("Greybox support pole for cargo tubes."),
+    "m_small_icon": icon,
+    "m_persistent_big_icon": icon,
+    "m_category": vanilla_desc.get_editor_property("m_category"),
+    "m_sub_categories": SUBCATS,
+    "m_menu_priority": 3.0,
+})
+save(support_desc)
+
+
+def amount(cls, n):
+    a = unreal.ItemAmount()
+    a.set_editor_property("item_class", cls)
+    a.set_editor_property("amount", n)
+    return a
+
+
+vanilla_support_recipe = unreal.get_default_object(unreal.load_class(None, VANILLA_SUPPORT_RECIPE))
+support_recipe = create_blueprint("Recipe_CargoTubeSupport", unreal.load_class(None, "/Script/FactoryGame.FGRecipe"))
+unreal.BlueprintEditorLibrary.compile_blueprint(support_recipe)
+set_props(cdo(support_recipe), {
+    "m_ingredients": [amount(unreal.load_class(None, p), n) for p, n in SUPPORT_COST],
+    "m_product": [amount(support_desc.generated_class(), 1)],
+    "m_produced_in": vanilla_support_recipe.get_editor_property("m_produced_in"),
+    "m_manufactoring_duration": vanilla_support_recipe.get_editor_property("m_manufactoring_duration"),
+})
+save(support_recipe)
+set_props(cdo(holo_bp), {"m_default_pipeline_support_recipe": support_recipe.generated_class()})
+save(holo_bp)
+sv = cdo(support_bp)
+log("support: heights " + ", ".join(f"{v.get_editor_property('height'):.0f}" for v in sv.get_editor_property("m_pole_variations"))
+    + f"; holo {sv.get_editor_property('m_hologram_class').get_name()}"
+    + f"; tilt {cdo(support_holo).get_editor_property('m_can_adjust_vertical_angle')}"
+    + "; recipe " + ", ".join(f"{i.get_editor_property('amount')}x {i.get_editor_property('item_class').get_name()}"
+                              for i in cdo(support_recipe).get_editor_property('m_ingredients'))
+    + f"; tube hologram support {cdo(holo_bp).get_editor_property('m_default_pipeline_support_recipe').get_name()}")
 
 # --- Recipe: build gun, placeholder cost ---------------------------------------------------------
 vanilla_recipe = unreal.get_default_object(unreal.load_class(None, VANILLA_RECIPE))

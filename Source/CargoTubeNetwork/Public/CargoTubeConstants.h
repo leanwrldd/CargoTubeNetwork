@@ -59,6 +59,15 @@ namespace CargoTube
 	constexpr float StationHeightCm = OuterDiameterCm;
 	constexpr float StationGapCm = 10.f;
 
+	/**
+	 * Support pole heights (pole base to tube centre). The lowest keeps the tube's underside 1 m off
+	 * the ground; the rest step up by half a diameter. One greybox column mesh per height.
+	 */
+	constexpr float SupportMinHeightCm = OuterDiameterCm * 0.5f + 100.f;
+	constexpr float SupportHeightStepCm = OuterDiameterCm * 0.5f;
+	constexpr int32 SupportVariationCount = 5;
+	constexpr float SupportColumnWidthCm = 200.f;
+
 	/** How far a station may sit from the tube's centre line and still link to it. */
 	constexpr float StationAttachToleranceCm = OuterDiameterCm * 0.4f;
 
