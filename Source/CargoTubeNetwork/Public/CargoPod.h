@@ -62,7 +62,7 @@ public:
 
 	/** How far the pod rides from the tube's centre line, sideways into its lane. */
 	UPROPERTY(EditDefaultsOnly, Category = "CargoTube")
-	float LaneOffsetCm = 140.f;
+	float LaneOffsetCm = 373.f;   // CargoTube::LaneOffsetCm, set in the constructor
 
 private:
 	void TickIdle();

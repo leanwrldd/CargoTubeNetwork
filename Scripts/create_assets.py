@@ -15,7 +15,7 @@ EXPORT = os.path.join(REPO, "Art", "Export")
 CONSTANTS = os.path.join(REPO, "Source", MOD, "Public", "CargoTubeConstants.h")
 
 DISPLAY_NAME = "Cargo Tube"
-DESCRIPTION = ("Greybox prototype of the CargoTube Network tube: a 6 m dual-lane tube for cargo pods.\n"
+DESCRIPTION = ("Greybox prototype of the CargoTube Network tube: a 16 m dual-lane tube for cargo pods.\n"
                "Connects only to other cargo tubes. Carries nothing yet.")
 
 VANILLA_HOLO = "/Game/FactoryGame/Buildable/Factory/-Shared/Holo_PipeHyper.Holo_PipeHyper_C"
@@ -34,8 +34,11 @@ def log(msg):
 
 
 def constant(name):
-    m = re.search(rf"\b{name}\s*=\s*([0-9.]+)f?;", open(CONSTANTS, encoding="utf-8").read())
-    return float(m.group(1))
+    """Evaluates `constexpr float Name = <expr>;` from CargoTubeConstants.h (numbers, names, * / + -)."""
+    text = open(CONSTANTS, encoding="utf-8").read()
+    expr = re.search(r"\b" + name + r"\s*=\s*([^;]+);", text).group(1)
+    expr = re.sub(r"(\d+\.?\d*)f\b", r"\1", expr)
+    return float(eval(re.sub(r"[A-Za-z_]\w*", lambda m: repr(constant(m.group(0))), expr)))
 
 
 def find(path):
@@ -68,6 +71,33 @@ def set_props(obj, props):
 
 def save(asset):
     lib.save_loaded_asset(asset, only_if_is_dirty=False)
+
+
+def add_box_collision(m):
+    """Simple box collision from the mesh bounds. Without any collision nothing can hit or even detect
+    the building (other holograms' clearance checks, the player), and pipe spline collision is built
+    from the segment mesh's simple collision."""
+    ok = -1
+    try:
+        unreal.EditorStaticMeshLibrary.remove_collisions(m)
+        ok = unreal.EditorStaticMeshLibrary.add_simple_collisions(m, unreal.ScriptingCollisionShapeType.BOX)
+    except Exception as e:
+        unreal.log_warning(f"CTN: EditorStaticMeshLibrary collision failed on {m.get_name()}: {e}")
+    if ok < 0:   # the editor helper is unavailable in the commandlet; write the box element directly
+        b = m.get_bounding_box()
+        box = unreal.KBoxElem()
+        box.set_editor_property("center", (b.min + b.max) * 0.5)
+        size = b.max - b.min
+        box.set_editor_property("x", size.x)
+        box.set_editor_property("y", size.y)
+        box.set_editor_property("z", size.z)
+        setup = m.get_editor_property("body_setup")
+        geom = setup.get_editor_property("agg_geom")
+        geom.set_editor_property("box_elems", [box])
+        setup.set_editor_property("agg_geom", geom)
+    n = len(m.get_editor_property("body_setup").get_editor_property("agg_geom").get_editor_property("box_elems"))
+    log(f"{m.get_name()}: {n} box collision element(s)")
+    save(m)
 
 
 unreal.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous([ROOT], True)
@@ -146,6 +176,7 @@ mel.recompile_material(mat)
 save(mat)
 mesh.set_material(0, mat)
 save(mesh)
+add_box_collision(mesh)
 
 # --- Hologram: native ACargoTubeHologram, with the hypertube's build modes and supports -------
 vanilla_holo = unreal.get_default_object(unreal.load_class(None, VANILLA_HOLO))
@@ -227,7 +258,7 @@ set_props(cdo(recipe_bp), {
 save(recipe_bp)
 
 # === Step 3: station and pod (greybox) ===========================================================
-STATION_FOOTPRINT = (800.0, 600.0, 600.0)   # ACargoTubeStation::Footprint()
+STATION_FOOTPRINT = (constant("StationLengthCm"), constant("StationDepthCm"), constant("StationHeightCm"))
 VANILLA_STORAGE = "/Game/FactoryGame/Buildable/Factory/StorageContainerMk1/Build_StorageContainerMk1.Build_StorageContainerMk1_C"
 
 
@@ -246,7 +277,9 @@ def checked_mesh(name, expected):
 
 
 station_mesh = checked_mesh("SM_CargoTubeStation_Greybox", STATION_FOOTPRINT)
-pod_mesh = checked_mesh("SM_CargoPod_Greybox", (250.0, 160.0, 160.0))
+add_box_collision(station_mesh)
+POD_D = constant("PodDiameterCm")
+pod_mesh = checked_mesh("SM_CargoPod_Greybox", (constant("PodLengthCm"), POD_D, POD_D))
 
 # Pod Blueprint: native ACargoPod with the greybox mesh.
 pod_bp = create_blueprint("BP_CargoPod", unreal.load_class(None, f"/Script/{MOD}.CargoPod"))
@@ -285,7 +318,8 @@ add_component("Output0", conn_cls, (200.0, half_depth, 100.0), 90.0) \
 unreal.BlueprintEditorLibrary.compile_blueprint(station_bp)
 
 clearance = unreal.FGClearanceData()
-clearance.import_text("(Type=CT_Default,ClearanceBox=(Min=(X=-395,Y=-295,Z=0),Max=(X=395,Y=295,Z=595),IsValid=True))")
+hx, hy, hz = STATION_FOOTPRINT[0] / 2 - 5, STATION_FOOTPRINT[1] / 2 - 5, STATION_FOOTPRINT[2] - 5
+clearance.import_text(f"(Type=CT_Default,ClearanceBox=(Min=(X={-hx},Y={-hy},Z=0),Max=(X={hx},Y={hy},Z={hz}),IsValid=True))")
 vanilla_storage = unreal.get_default_object(unreal.load_class(None, VANILLA_STORAGE))
 set_props(cdo(station_bp), {
     "m_display_name": unreal.Text("Cargo Tube Station"),

@@ -1,6 +1,7 @@
 #include "CargoPod.h"
 
 #include "CargoTubeBuildable.h"
+#include "CargoTubeConstants.h"
 #include "CargoTubeNetwork.h"
 #include "CargoTubeStation.h"
 #include "Components/StaticMeshComponent.h"
@@ -34,6 +35,8 @@ ACargoPod::ACargoPod()
 	mMesh->SetMobility(EComponentMobility::Movable);
 	RootComponent = mMesh;
 
+	LaneOffsetCm = CargoTube::LaneOffsetCm;
+	SpeedCmPerSec = 2000.f;
 	PrimaryActorTick.bCanEverTick = true;
 	bReplicates = true;
 	SetReplicatingMovement(true);
@@ -61,7 +64,15 @@ void ACargoPod::InitHome(ACargoTubeStation* home)
 	mHome = home;
 	SetState(ECargoPodState::IdleAtHome);
 	if (home && home->GetTube())
-		PlaceAt({home->GetTube(), home->GetTubeDistance(), home->GetTubeDistance() + 1.f}, home->GetTubeDistance());
+	{
+		// Park in the lane on the station's side: pick the travel direction whose right-hand lane faces it.
+		const float d = home->GetTubeDistance();
+		FVector point, dir;
+		home->GetTube()->GetPointAtDistance(d, point, dir);
+		const FVector right = FVector::CrossProduct(FVector::UpVector, dir);
+		const bool forward = FVector::DotProduct(right, home->GetActorLocation() - point) >= 0.f;
+		PlaceAt({home->GetTube(), d, forward ? d + 1.f : d - 1.f}, d);
+	}
 }
 
 void ACargoPod::SetState(ECargoPodState state)

@@ -13,8 +13,10 @@ This file records decisions that affect the code and the art.
   and hypertubes, so it is a clearance envelope, not a measured mesh diameter. The SML placeholder
   meshes (`SM_HyperTube_01`) are 2.56 m cubes and say nothing. `mMeshLength` is 100 cm.
   TODO: confirm with a built hypertube's bounds in game (SmartMCP) before modelling.
-- Working CargoTube size: **about 6 m outer diameter (3 m radius)**, clearance half-extent 300 cm.
-  Fits inside one 8 m foundation width with room for supports, and leaves space for two lanes.
+- Working CargoTube size: **16 m outer diameter** (user decision 2026-11-18, replacing the earlier
+  6 m = 4x hypertube). Everything derives from `CargoTube::OuterDiameterCm` in
+  `Source/CargoTubeNetwork/Public/CargoTubeConstants.h`; the mesh scripts and `create_assets.py`
+  read that header, so changing it and rerunning them resizes everything.
 - Implication: vanilla hypertube meshes, supports and attachments cannot be reused as is; the
   tube needs its own spline mesh, supports and clearance data.
 
@@ -39,4 +41,20 @@ This file records decisions that affect the code and the art.
 
 - The tube mesh segment is 1 m long, like vanilla pipes and hypertubes. The pipe hologram rejects
   pieces shorter than half the segment ("Pipe is too short!"), and its pre-click stub is only 2 m.
-- Bend radii: routing 1 diameter (6 m), minimum 1 radius (3 m), so the mesh does not pinch.
+- Bend radii: routing 1 diameter (16 m), minimum 1 radius (8 m), so the mesh does not pinch.
+- Clearance: 16 m square cross-section around the spline (vanilla's 1.5 m boxes widened).
+- Supports: the vanilla pipe hologram cannot run without its support-pole children, so they are
+  kept but disabled (hidden, not charged, not built). Tubes float until there is a proper support.
+- Before the first click the 2 m preview stub is forced straight and level, so rotating it cannot
+  twist the 16 m mesh. 0.5 x 1 m segment = 0.5 m minimum length, well under the stub.
+
+## Sizes at 16 m (all from CargoTubeConstants.h)
+
+| Thing | Size |
+|---|---|
+| Tube | 16 m outer diameter, 1 m mesh segments, two lanes split by a vertical divider |
+| Lane centre | 3.7 m either side of the axis |
+| Pod (greybox) | 6.7 m long, 4.3 m across |
+| Station (greybox) | 16 m along the tube x 8 m deep x 16 m tall; floor level with the tube's underside |
+| Station link tolerance | 6.4 m from the tube's centre line |
+

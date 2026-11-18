@@ -6,6 +6,7 @@
 # Modelled in cm and exported with global_scale=0.01 (see build_tube_mesh.py).
 import math
 import os
+import re
 
 import bpy
 import bmesh
@@ -13,8 +14,21 @@ import bmesh
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "Export")
 
-STATION = (800.0, 600.0, 600.0)   # keep in sync with ACargoTubeStation::Footprint()
-POD_LENGTH, POD_DIAMETER = 250.0, 160.0
+CONSTANTS = os.path.join(os.path.dirname(HERE), "Source", "CargoTubeNetwork", "Public", "CargoTubeConstants.h")
+TEXT = open(CONSTANTS, encoding="utf-8").read()
+
+
+def constant(name):
+    """Evaluates `constexpr float Name = <expr>;` from CargoTubeConstants.h (numbers, names, * / + -)."""
+    text = open(CONSTANTS, encoding="utf-8").read()
+    expr = re.search(r"\b" + name + r"\s*=\s*([^;]+);", text).group(1)
+    expr = re.sub(r"(\d+\.?\d*)f\b", r"\1", expr)
+    return float(eval(re.sub(r"[A-Za-z_]\w*", lambda m: repr(constant(m.group(0))), expr)))
+
+
+STATION = (constant("StationLengthCm"), constant("StationDepthCm"), constant("StationHeightCm"))
+POD_LENGTH, POD_DIAMETER = constant("PodLengthCm"), constant("PodDiameterCm")
+print(f"CTN-BLENDER: station {STATION}, pod {POD_LENGTH:.0f} x {POD_DIAMETER:.0f}")
 
 
 def export(obj, name):

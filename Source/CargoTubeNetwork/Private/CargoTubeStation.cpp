@@ -11,14 +11,8 @@
 #include "Net/UnrealNetwork.h"
 #include "Resources/FGItemDescriptor.h"
 
-namespace
-{
-	constexpr float GapCm = 10.f;
-	constexpr float AttachToleranceCm = 250.f;
-}
-
-FVector ACargoTubeStation::Footprint() { return FVector(800.f, 600.f, 600.f); }
-float ACargoTubeStation::SideOffsetCm() { return CargoTube::OuterDiameterCm * 0.5f + Footprint().Y * 0.5f + GapCm; }
+FVector ACargoTubeStation::Footprint() { return FVector(CargoTube::StationLengthCm, CargoTube::StationDepthCm, CargoTube::StationHeightCm); }
+float ACargoTubeStation::SideOffsetCm() { return CargoTube::OuterDiameterCm * 0.5f + Footprint().Y * 0.5f + CargoTube::StationGapCm; }
 FVector ACargoTubeStation::TubeAttachLocal() { return FVector(0.f, -SideOffsetCm(), CargoTube::OuterDiameterCm * 0.5f); }
 
 ACargoTubeStation::ACargoTubeStation()
@@ -94,7 +88,7 @@ void ACargoTubeStation::ResolveTube()
 {
 	const FVector attach = GetActorTransform().TransformPosition(TubeAttachLocal());
 	ACargoTubeBuildable* best = nullptr;
-	float bestDistSq = FMath::Square(AttachToleranceCm);
+	float bestDistSq = FMath::Square(CargoTube::StationAttachToleranceCm);
 	float bestAlong = 0.f;
 	for (TActorIterator<ACargoTubeBuildable> it(GetWorld()); it; ++it)
 	{

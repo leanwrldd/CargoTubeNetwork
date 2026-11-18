@@ -3,6 +3,8 @@
 #include "CargoTubeBuildable.h"
 #include "CargoTubeConstants.h"
 #include "CargoTubeNetwork.h"
+#include "Hologram/FGPipelinePoleHologram.h"
+#include "Hologram/FGWallAttachmentHologram.h"
 
 ACargoTubeHologram::ACargoTubeHologram()
 {
@@ -29,8 +31,52 @@ const TCHAR* ACargoTubeHologram::ValidateSpline(const TArray<FSplinePointData>& 
 	return nullptr;
 }
 
+void ACargoTubeHologram::SetHologramLocationAndRotation(const FHitResult& hitResult)
+{
+	Super::SetHologramLocationAndRotation(hitResult);
+	DisableSupportChildren();
+}
+
+bool ACargoTubeHologram::TrySnapToActor(const FHitResult& hitResult)
+{
+	const bool snapped = Super::TrySnapToActor(hitResult);
+	DisableSupportChildren();
+	return snapped;
+}
+
+void ACargoTubeHologram::CheckValidPlacement()
+{
+	DisableSupportChildren();
+	Super::CheckValidPlacement();
+}
+
+void ACargoTubeHologram::DisableSupportChildren()
+{
+	for (int32 i = 0; i < 2; ++i)
+	{
+		if (AFGHologram* pole = mChildPoleHologram[i]; pole && !pole->IsDisabled()) pole->SetDisabled(true);
+		if (AFGHologram* wall = mChildWallPoleHologram[i]; wall && !wall->IsDisabled()) wall->SetDisabled(true);
+	}
+}
+
+void ACargoTubeHologram::StraightenStartStub()
+{
+	const ESplineHologramBuildStep step = GetCurrentBuildStep();
+	if (step != ESplineHologramBuildStep::SHBS_FindStart && step != ESplineHologramBuildStep::SHBS_AdjustStartingPole) return;
+	if (mSplineData.Num() != 2) return;
+	// Keep vanilla's stub length and heading in the actor's horizontal plane; drop any tilt or roll.
+	FVector dir = mSplineData[1].Location - mSplineData[0].Location;
+	const float length = FMath::Max(dir.Size(), 1.f);
+	dir.Z = 0.f;
+	if (!dir.Normalize()) dir = FVector::ForwardVector;
+	const FVector tangent = dir * length;
+	mSplineData[1].Location = mSplineData[0].Location + dir * length;
+	for (FSplinePointData& p : mSplineData) { p.ArriveTangent = tangent; p.LeaveTangent = tangent; }
+}
+
 void ACargoTubeHologram::UpdateSplineComponent()
 {
+	StraightenStartStub();
 	if (const TCHAR* reason = ValidateSpline(mSplineData))
 	{
 		const double now = FPlatformTime::Seconds();
