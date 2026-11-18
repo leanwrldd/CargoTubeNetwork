@@ -22,7 +22,7 @@ VANILLA_HOLO = "/Game/FactoryGame/Buildable/Factory/-Shared/Holo_PipeHyper.Holo_
 VANILLA_DESC = "/Game/FactoryGame/Buildable/Factory/PipeHyper/Desc_PipeHyper.Desc_PipeHyper_C"
 VANILLA_RECIPE = "/Game/FactoryGame/Recipes/Buildings/Recipe_PipeHyper.Recipe_PipeHyper_C"
 VANILLA_ICON = "/Game/FactoryGame/Buildable/Factory/PipeHyper/UI/HyperTube_256.HyperTube_256"
-COST_MULTIPLIER = 4   # placeholder: four hypertubes' worth of parts per piece
+EM_CONTROL_ROD = "/Game/FactoryGame/Resource/Parts/ElectromagneticControlRod/Desc_ElectromagneticControlRod.Desc_ElectromagneticControlRod_C"
 
 lib = unreal.EditorAssetLibrary
 tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -214,8 +214,12 @@ def amount(cls, n):
 
 
 set_props(cdo(recipe_bp), {
-    "m_ingredients": [amount(i.get_editor_property("item_class"), i.get_editor_property("amount") * COST_MULTIPLIER)
-                      for i in vanilla_recipe.get_editor_property("m_ingredients")],
+    # Per cost unit: the Hypertube's own ingredients plus 1 Electromagnetic Control Rod (DESIGN.md
+    # "Costs"). The pipe hologram multiplies a unit by length / (2 x mesh length), so with the
+    # vanilla 1 m mesh segment this scales per metre exactly like a Hypertube.
+    "m_ingredients": [amount(i.get_editor_property("item_class"), i.get_editor_property("amount"))
+                      for i in vanilla_recipe.get_editor_property("m_ingredients")]
+                     + [amount(unreal.load_class(None, EM_CONTROL_ROD), 1)],
     "m_product": [amount(desc_bp.generated_class(), 1)],
     "m_produced_in": vanilla_recipe.get_editor_property("m_produced_in"),
     "m_manufactoring_duration": vanilla_recipe.get_editor_property("m_manufactoring_duration"),

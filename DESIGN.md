@@ -22,7 +22,12 @@ This file records decisions that affect the code and the art.
 
 - **Cargo Tube Station**: 2 Motor, 5 Electromagnetic Control Rod, 10 Rubber, 10 Modular Frame
   (regular, not Heavy). User decision, 2026-11-18. Set in `Scripts/create_assets.py` (`STATION_COST`).
-- **Cargo Tube**: placeholder, 4x the Hypertube's recipe per piece (`COST_MULTIPLIER`).
+- **Cargo Tube**: the Hypertube's cost plus 1 Electromagnetic Control Rod per cost unit, i.e.
+  1 Copper Sheet + 1 Steel Pipe + 1 Electromagnetic Control Rod (user decision, 2026-11-18; the user
+  said "steel sheet", which is not an item, so Copper Sheet as on Hypertubes). Read from the vanilla
+  `Recipe_PipeHyper` at asset time. Length scaling is vanilla's: `AFGPipelineHologram::GetBaseCostMultiplier`
+  calls `GetCostMultiplierForLength(splineLength, 2 x mMeshLength)`, one unit per 2 m with the 1 m
+  segment, identical to a Hypertube.
 
 ## Build menu
 
