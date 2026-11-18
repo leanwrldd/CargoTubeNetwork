@@ -74,6 +74,6 @@ mesh.materials.append(mat)
 os.makedirs(os.path.join(HERE, "Export"), exist_ok=True)
 out = os.path.join(HERE, "Export", "SM_CargoTube_Segment.fbx")
 bpy.ops.export_scene.fbx(filepath=out, use_selection=False, object_types={"MESH"},
-                         apply_unit_scale=True, apply_scale_options="FBX_SCALE_NONE",
+                         global_scale=0.01, apply_unit_scale=True, apply_scale_options="FBX_SCALE_NONE",  # modelled in cm, Blender units are m
                          axis_forward="X", axis_up="Z", mesh_smooth_type="FACE", add_leaf_bones=False)
 print(f"CTN-BLENDER: wrote {out} diameter={DIAMETER} length={LENGTH} wall={WALL:.1f}")
