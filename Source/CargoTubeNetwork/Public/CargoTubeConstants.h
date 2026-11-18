@@ -60,10 +60,12 @@ namespace CargoTube
 	constexpr float StationGapCm = 10.f;
 
 	/**
-	 * Support pole heights (pole base to tube centre). The lowest keeps the tube's underside 1 m off
-	 * the ground; the rest step up by half a diameter. One greybox column mesh per height.
+	 * Support pole heights (pole base to tube centre). The art's cradle hangs 10.1 m below the tube
+	 * centre on a pole standing on a 0.8 m base, so the lowest support is its 12 m design height
+	 * (tube underside 4 m off the ground); the rest step up by half a diameter. One mesh per height,
+	 * assembled by Art/build_support_meshes.py.
 	 */
-	constexpr float SupportMinHeightCm = OuterDiameterCm * 0.5f + 100.f;
+	constexpr float SupportMinHeightCm = 1200.f;
 	constexpr float SupportHeightStepCm = OuterDiameterCm * 0.5f;
 	constexpr int32 SupportVariationCount = 5;
 	constexpr float SupportColumnWidthCm = 200.f;

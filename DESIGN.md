@@ -58,3 +58,14 @@ This file records decisions that affect the code and the art.
 | Station (greybox) | 16 m along the tube x 8 m deep x 16 m tall; floor level with the tube's underside |
 | Station link tolerance | 6.4 m from the tube's centre line |
 
+
+## Art (pass 2, imported 2026-11-18)
+
+- Meshes come from the art thread's Art/Models/Export (read-only for the build side). Art/mirror_art_for_ue.py
+  re-exports them mirrored on Y into Art/Export/Art_*.fbx, because UE's FBX import flips Y for this
+  Blender export; create_assets.py imports those and checks every mesh against manifest.json.
+- Fixed asset paths for swapping: SM_CargoTube_Segment, SM_CargoTubeStation, SM_CargoPod,
+  SM_CargoTubeSupport_<height>. StationModule, Junction, Turnaround are imported but not used yet.
+- Supports: Art/build_support_meshes.py assembles base + pole + cradle per height. The cradle hangs
+  10.1 m below the tube centre, so heights are 12 / 20 / 28 / 36 / 44 m (base to tube centre).
+- Collision: 1 m x 16 m x 16 m box per segment, footprint box on the station, pole column on supports.

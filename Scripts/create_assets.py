@@ -3,6 +3,7 @@
 # the editor target is built and Art/build_tube_mesh.py has written Art/Export/*.fbx.
 # The very first run logs Plugin_Missing_GameFeatureData and may exit 1 (the plugin registers
 # before this script runs); a second run confirms "transitioned successfully ... Active".
+import json
 import os
 import re
 
@@ -12,6 +13,7 @@ MOD = "CargoTubeNetwork"
 ROOT = f"/{MOD}"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPORT = os.path.join(REPO, "Art", "Export")
+MODELS = os.path.join(REPO, "Art", "Models", "Export")   # art thread's models (read-only here), see Art/Models/IMPORT.md
 CONSTANTS = os.path.join(REPO, "Source", MOD, "Public", "CargoTubeConstants.h")
 
 DISPLAY_NAME = "Cargo Tube"
@@ -73,21 +75,22 @@ def save(asset):
     lib.save_loaded_asset(asset, only_if_is_dirty=False)
 
 
-def add_box_collision(m):
-    """Simple box collision from the mesh bounds. Without any collision nothing can hit or even detect
-    the building (other holograms' clearance checks, the player), and pipe spline collision is built
-    from the segment mesh's simple collision."""
+def add_box_collision(m, center=None, size=None):
+    """Simple box collision, from the mesh bounds unless center/size (cm) are given. Without any
+    collision nothing can hit or even detect the building (other holograms' clearance checks, the
+    player), and pipe spline collision is built from the segment mesh's simple collision."""
     ok = -1
-    try:
-        unreal.EditorStaticMeshLibrary.remove_collisions(m)
-        ok = unreal.EditorStaticMeshLibrary.add_simple_collisions(m, unreal.ScriptingCollisionShapeType.BOX)
-    except Exception as e:
-        unreal.log_warning(f"CTN: EditorStaticMeshLibrary collision failed on {m.get_name()}: {e}")
-    if ok < 0:   # the editor helper is unavailable in the commandlet; write the box element directly
+    if center is None:
+        try:
+            unreal.EditorStaticMeshLibrary.remove_collisions(m)
+            ok = unreal.EditorStaticMeshLibrary.add_simple_collisions(m, unreal.ScriptingCollisionShapeType.BOX)
+        except Exception as e:
+            unreal.log_warning(f"CTN: EditorStaticMeshLibrary collision failed on {m.get_name()}: {e}")
+    if ok < 0:   # explicit box, or the editor helper is unavailable in the commandlet: write the element directly
         b = m.get_bounding_box()
         box = unreal.KBoxElem()
-        box.set_editor_property("center", (b.min + b.max) * 0.5)
-        size = b.max - b.min
+        box.set_editor_property("center", unreal.Vector(*center) if center is not None else (b.min + b.max) * 0.5)
+        size = unreal.Vector(*size) if size is not None else b.max - b.min
         box.set_editor_property("x", size.x)
         box.set_editor_property("y", size.y)
         box.set_editor_property("z", size.z)
@@ -129,54 +132,125 @@ def fbx_options(scale):
     return ui
 
 
-def import_mesh(name, scale=1.0):
+def import_mesh(name, scale=1.0, src_dir=EXPORT, asset_name=None):
+    asset_name = asset_name or name
     task = unreal.AssetImportTask()
-    task.set_editor_property("filename", os.path.join(EXPORT, f"{name}.fbx"))
+    task.set_editor_property("filename", os.path.join(src_dir, f"{name}.fbx"))
     task.set_editor_property("destination_path", f"{ROOT}/Mesh")
-    task.set_editor_property("destination_name", name)
+    task.set_editor_property("destination_name", asset_name)
     task.set_editor_property("automated", True)
     task.set_editor_property("replace_existing", True)
     task.set_editor_property("save", True)
     task.set_editor_property("options", fbx_options(scale))
     tools.import_asset_tasks([task])
-    return find(f"{ROOT}/Mesh/{name}")
+    return find(f"{ROOT}/Mesh/{asset_name}")
 
 
-mesh = import_mesh("SM_CargoTube_Segment")
+# --- Materials: one per shared art slot (CT_*), plus the plain greybox one --------------------
+# Simple constant materials, usable on spline meshes and instanced meshes (pipes use both).
+SLOT_LOOKS = {   # slot: (rgb linear, metallic, roughness)  -- see Art/Models/IMPORT.md
+    "CT_Paint_Orange": ((0.85, 0.27, 0.03), 0.3, 0.45),
+    "CT_Paint_Light": ((0.50, 0.52, 0.55), 0.2, 0.5),
+    "CT_Steel_Dark": ((0.06, 0.07, 0.08), 0.6, 0.5),
+    "CT_Steel": ((0.55, 0.57, 0.6), 0.9, 0.35),
+    "CT_Concrete": ((0.33, 0.33, 0.31), 0.0, 0.9),
+    "CT_Rubber": ((0.02, 0.02, 0.02), 0.0, 0.85),
+    "CT_Hazard": ((0.9, 0.6, 0.02), 0.1, 0.5),
+    "CT_Glass": ((0.6, 0.8, 0.9), 0.0, 0.05),
+    "CT_Emissive": ((0.3, 0.7, 1.0), 0.0, 0.4),
+}
+
+
+def make_material(name, rgb, metallic, roughness, glass=False, emissive=False):
+    path = f"{ROOT}/Materials/{name}"
+    m = find(path)
+    if m is None:
+        m = tools.create_asset(name, f"{ROOT}/Materials", unreal.Material, unreal.MaterialFactoryNew())
+    else:
+        mel.delete_all_material_expressions(m)
+    col = mel.create_material_expression(m, unreal.MaterialExpressionConstant3Vector, -400, 0)
+    col.set_editor_property("constant", unreal.LinearColor(*rgb, 1.0))
+    mel.connect_material_property(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    if emissive:
+        glow = mel.create_material_expression(m, unreal.MaterialExpressionMultiply, -200, 100)
+        glow.set_editor_property("const_b", 4.0)
+        mel.connect_material_expressions(col, "", glow, "A")
+        mel.connect_material_property(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    for value, prop, y in ((metallic, unreal.MaterialProperty.MP_METALLIC, 200), (roughness, unreal.MaterialProperty.MP_ROUGHNESS, 350)):
+        k = mel.create_material_expression(m, unreal.MaterialExpressionConstant, -400, y)
+        k.set_editor_property("r", value)
+        mel.connect_material_property(k, "", prop)
+    props = {"used_with_spline_meshes": True, "used_with_instanced_static_meshes": True, "two_sided": glass}
+    if glass:
+        props["blend_mode"] = unreal.BlendMode.BLEND_TRANSLUCENT
+        a = mel.create_material_expression(m, unreal.MaterialExpressionConstant, -400, 500)
+        a.set_editor_property("r", 0.25)
+        mel.connect_material_property(a, "", unreal.MaterialProperty.MP_OPACITY)
+    set_props(m, props)
+    mel.recompile_material(m)
+    save(m)
+    return m
+
+
+mat = make_material("M_CargoTube_Greybox", (0.32, 0.34, 0.37), 0.5, 0.45)
+SLOT_MATS = {slot: make_material(f"M_{slot}", *look, glass=slot == "CT_Glass", emissive=slot == "CT_Emissive")
+             for slot, look in SLOT_LOOKS.items()}
+
+
+def apply_slot_materials(m):
+    """Assigns M_<slot> by slot name; Blender joins can leave '.001'-style suffixes, so match by prefix."""
+    unknown = []
+    for i, slot in enumerate(m.get_editor_property("static_materials")):
+        name = str(slot.get_editor_property("material_slot_name"))
+        key = max((k for k in SLOT_MATS if name.startswith(k)), key=len, default=None)
+        if key is None:
+            unknown.append(name)
+            m.set_material(i, mat)
+        else:
+            m.set_material(i, SLOT_MATS[key])
+    if unknown:
+        unreal.log_warning(f"CTN: {m.get_name()} has slots with no CT_* material: {unknown}")
+    save(m)
+
+
+MANIFEST = json.load(open(os.path.join(MODELS, "manifest.json"), encoding="utf-8"))["meshes"]
+
+
+def art_mesh(src, asset_name):
+    """Imports an art mesh (Art/Export/Art_<src>.fbx, see Art/mirror_art_for_ue.py) as /CargoTubeNetwork/Mesh/<asset_name>, checks it against
+    manifest.json (size, and Y not mirrored), and gives it the slot materials. Deletes any existing
+    asset first, because a reimport keeps the old import scale."""
+    if find(f"{ROOT}/Mesh/{asset_name}") is not None:
+        lib.delete_asset(f"{ROOT}/Mesh/{asset_name}")
+    # Art_<src>.fbx = the art FBX re-exported mirrored on Y by Art/mirror_art_for_ue.py (UE's importer flips Y).
+    m = import_mesh(f"Art_{src}", src_dir=EXPORT, asset_name=asset_name)
+    b = m.get_bounding_box()
+    want_min, want_max = MANIFEST[src]["bounds_min_cm"], MANIFEST[src]["bounds_max_cm"]
+    got_min, got_max = (b.min.x, b.min.y, b.min.z), (b.max.x, b.max.y, b.max.z)
+    off = max(abs(g - w) for g, w in zip(got_min + got_max, want_min + want_max))
+    mirrored_y = abs(got_min[1] + want_max[1]) < 3 and abs(got_max[1] + want_min[1]) < 3 and abs(want_min[1] + want_max[1]) > 10
+    log(f"{asset_name} <- {src}: bounds {tuple(round(v) for v in got_min)}..{tuple(round(v) for v in got_max)}, "
+        f"manifest {tuple(want_min)}..{tuple(want_max)}, max deviation {off:.1f} cm, "
+        f"sockets {[s.get_editor_property('socket_name') for s in m.get_sockets_by_tag('')] if hasattr(m, 'get_sockets_by_tag') else '?'}")
+    if mirrored_y:
+        unreal.log_error(f"CTN: {asset_name} came in mirrored on Y")
+    elif off > 5.0:
+        unreal.log_error(f"CTN: {asset_name} bounds differ from the manifest by {off:.1f} cm")
+    apply_slot_materials(m)
+    return m
+
+
+# --- Tube segment (art): 1 m along +X, tiled along the spline --------------------------------
+mesh = art_mesh("SM_CargoTube_Segment", "SM_CargoTube_Segment")
 ext = mesh.get_bounding_box().max - mesh.get_bounding_box().min
-# Blender's FBX unit handling can land the mesh 100x off either way (cm modelled as metres, or
-# metres read as cm). Fix the scale from the measured diameter rather than guessing the cause.
-ratio = DIAMETER / max(ext.y, 1e-3)
-if abs(ratio - 1.0) > 0.01:
-    scale = 10 ** round(__import__("math").log10(ratio))
-    log(f"mesh imported at {ext}; reimporting at uniform scale {scale}")
-    mesh = import_mesh("SM_CargoTube_Segment", scale)
-    ext = mesh.get_bounding_box().max - mesh.get_bounding_box().min
-log(f"mesh bounds size=({ext.x:.1f}, {ext.y:.1f}, {ext.z:.1f}) expected=({SEGMENT:.0f}, {DIAMETER:.0f}, {DIAMETER:.0f})")
-if abs(ext.x - SEGMENT) > 1.0 or abs(ext.y - DIAMETER) > 2.0 or abs(ext.z - DIAMETER) > 2.0:
-    unreal.log_error("CTN: mesh bounds do not match CargoTubeConstants.h (axis or scale problem)")
+if abs(ext.x - SEGMENT) > 1.0 or abs(ext.y - DIAMETER) > 10.0:
+    unreal.log_error(f"CTN: tube segment {ext} does not match CargoTubeConstants.h ({SEGMENT} long, {DIAMETER} across)")
+# Solid box per segment for spline collision and clearance detection (the tube is a closed shell).
+add_box_collision(mesh, center=(SEGMENT / 2, 0, 0), size=(SEGMENT, DIAMETER, DIAMETER))
 
-
-# --- Material: plain grey, usable on spline meshes and instanced meshes (pipes use both) -----
-mat_path = f"{ROOT}/Materials/M_CargoTube_Greybox"
-mat = find(mat_path)
-if mat is None:
-    mat = tools.create_asset("M_CargoTube_Greybox", f"{ROOT}/Materials", unreal.Material, unreal.MaterialFactoryNew())
-else:
-    mel.delete_all_material_expressions(mat)
-col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -400, 0)
-col.set_editor_property("constant", unreal.LinearColor(0.32, 0.34, 0.37, 1.0))
-mel.connect_material_property(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
-for value, prop, y in ((0.5, unreal.MaterialProperty.MP_METALLIC, 150), (0.45, unreal.MaterialProperty.MP_ROUGHNESS, 300)):
-    k = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -400, y)
-    k.set_editor_property("r", value)
-    mel.connect_material_property(k, "", prop)
-set_props(mat, {"used_with_spline_meshes": True, "used_with_instanced_static_meshes": True, "two_sided": True})
-mel.recompile_material(mat)
-save(mat)
-mesh.set_material(0, mat)
-save(mesh)
-add_box_collision(mesh)
+# Not wired yet (no buildables): imported so they are ready.
+for src in ("SM_CargoTube_StationModule", "SM_CargoTube_Junction", "SM_CargoTube_Turnaround"):
+    art_mesh(src, src)
 
 # --- Support: our own pole, so the pipe hologram's start step (which IS the pole) works --------
 # Blueprint children of the vanilla Hypertube support (building) and pipeline support (hologram),
@@ -200,10 +274,11 @@ for hgt in support_heights:
     name = f"SM_CargoTubeSupport_{int(round(hgt))}"
     if find(f"{ROOT}/Mesh/{name}") is not None:
         lib.delete_asset(f"{ROOT}/Mesh/{name}")
-    col = import_mesh(name)
-    col.set_material(0, mat)
-    save(col)
-    add_box_collision(col)
+    col = import_mesh(name)   # Art/Export, assembled from the art pieces by Art/build_support_meshes.py
+    apply_slot_materials(col)
+    # Collision: the pole column up to the tube's underside (the cradle round the tube stays visual).
+    pole_top = hgt - constant("OuterDiameterCm") / 2
+    add_box_collision(col, center=(0, 0, pole_top / 2), size=(support_w, support_w, pole_top))
     # PoleVariation's fields are EditDefaultsOnly, so Python can't set them one by one; import_text can.
     top = hgt - constant("OuterDiameterCm") / 2
     v = unreal.PoleVariation()
@@ -369,10 +444,11 @@ def checked_mesh(name, expected):
     return m
 
 
-station_mesh = checked_mesh("SM_CargoTubeStation_Greybox", STATION_FOOTPRINT)
-add_box_collision(station_mesh)
-POD_D = constant("PodDiameterCm")
-pod_mesh = checked_mesh("SM_CargoPod_Greybox", (constant("PodLengthCm"), POD_D, POD_D))
+# Art meshes under neutral asset names, so the next art pass swaps in without touching the Blueprints.
+station_mesh = art_mesh("SM_CargoTube_StationBase", "SM_CargoTubeStation")
+# Collision = the station's footprint; the clamp arms reaching round the tube stay visual.
+add_box_collision(station_mesh, center=(0, 0, STATION_FOOTPRINT[2] / 2), size=STATION_FOOTPRINT)
+pod_mesh = art_mesh("SM_CargoTube_Pod", "SM_CargoPod")   # no collision: pods never collide
 
 # Pod Blueprint: native ACargoPod with the greybox mesh.
 pod_bp = create_blueprint("BP_CargoPod", unreal.load_class(None, f"/Script/{MOD}.CargoPod"))
