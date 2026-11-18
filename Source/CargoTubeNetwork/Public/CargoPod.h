@@ -7,6 +7,7 @@
 
 class ACargoTubeStation;
 class UFGItemDescriptor;
+class UStaticMesh;
 class UStaticMeshComponent;
 
 UENUM(BlueprintType)
@@ -38,6 +39,7 @@ class CARGOTUBENETWORK_API ACargoPod : public AActor
 public:
 	ACargoPod();
 
+	virtual void PostInitializeComponents() override;
 	virtual void Tick(float dt) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -47,6 +49,10 @@ public:
 	bool IsIdleAtHome() const { return mState == ECargoPodState::IdleAtHome; }
 	ECargoPodState GetState() const { return mState; }
 	int32 GetCargoCount() const { return mCargoCount; }
+
+	/** Mesh for the pod body. Set on the Blueprint (BP_CargoPod); swap here for the real model. */
+	UPROPERTY(EditDefaultsOnly, Category = "CargoTube")
+	TObjectPtr<UStaticMesh> mPodMesh;
 
 	UPROPERTY(EditDefaultsOnly, Category = "CargoTube")
 	float SpeedCmPerSec = 2000.f;

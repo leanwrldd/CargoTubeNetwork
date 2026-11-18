@@ -208,6 +208,117 @@ set_props(cdo(recipe_bp), {
 })
 save(recipe_bp)
 
+# === Step 3: station and pod (greybox) ===========================================================
+STATION_FOOTPRINT = (800.0, 600.0, 600.0)   # ACargoTubeStation::Footprint()
+VANILLA_STORAGE = "/Game/FactoryGame/Buildable/Factory/StorageContainerMk1/Build_StorageContainerMk1.Build_StorageContainerMk1_C"
+VANILLA_STORAGE_RECIPE = "/Game/FactoryGame/Recipes/Buildings/Recipe_StorageContainerMk1.Recipe_StorageContainerMk1_C"
+
+
+def checked_mesh(name, expected):
+    """Imports Art/Export/<name>.fbx (Art/build_greybox_meshes.py) and checks its size."""
+    if find(f"{ROOT}/Mesh/{name}") is not None:
+        lib.delete_asset(f"{ROOT}/Mesh/{name}")   # a reimport would keep a stale import scale
+    m = import_mesh(name)
+    m.set_material(0, mat)
+    save(m)
+    e = m.get_bounding_box().max - m.get_bounding_box().min
+    log(f"{name} size=({e.x:.0f}, {e.y:.0f}, {e.z:.0f}) expected={expected}")
+    if any(abs(a - b) > 2.0 for a, b in zip((e.x, e.y, e.z), expected)):
+        unreal.log_error(f"CTN: {name} has the wrong size")
+    return m
+
+
+station_mesh = checked_mesh("SM_CargoTubeStation_Greybox", STATION_FOOTPRINT)
+pod_mesh = checked_mesh("SM_CargoPod_Greybox", (250.0, 160.0, 160.0))
+
+# Pod Blueprint: native ACargoPod with the greybox mesh.
+pod_bp = create_blueprint("BP_CargoPod", unreal.load_class(None, f"/Script/{MOD}.CargoPod"))
+unreal.BlueprintEditorLibrary.compile_blueprint(pod_bp)
+set_props(cdo(pod_bp), {"m_pod_mesh": pod_mesh})
+save(pod_bp)
+
+# Station Blueprint: native ACargoTubeStation plus mesh and the two conveyor ports on the outer
+# (+Y) face, 1 m up, facing out. Rebuilt from scratch each run so the components stay in sync.
+if find(f"{ROOT}/Build_CargoTubeStation") is not None:
+    lib.delete_asset(f"{ROOT}/Build_CargoTubeStation")
+station_bp = create_blueprint("Build_CargoTubeStation", unreal.load_class(None, f"/Script/{MOD}.CargoTubeStation"))
+sub = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem)
+BFL = unreal.SubobjectDataBlueprintFunctionLibrary
+root = sub.k2_gather_subobject_data_for_blueprint(station_bp)[0]
+
+
+def add_component(name, cls, location=(0, 0, 0), yaw=0.0):
+    handle, fail = sub.add_new_subobject(unreal.AddNewSubobjectParams(parent_handle=root, new_class=cls, blueprint_context=station_bp))
+    if not BFL.is_handle_valid(handle):
+        raise RuntimeError(f"adding {name} failed: {fail}")
+    sub.rename_subobject(handle, unreal.Text(name))
+    comp = BFL.get_object_for_blueprint(BFL.get_data(handle), station_bp)
+    comp.set_editor_property("relative_location", unreal.Vector(*location))
+    comp.set_editor_property("relative_rotation", unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw))
+    return comp
+
+
+add_component("Mesh", unreal.StaticMeshComponent).set_editor_property("static_mesh", station_mesh)
+conn_cls = unreal.load_class(None, "/Script/FactoryGame.FGFactoryConnectionComponent")
+half_depth = STATION_FOOTPRINT[1] / 2
+add_component("Input0", conn_cls, (-200.0, half_depth, 100.0), 90.0) \
+    .set_editor_property("m_direction", unreal.FactoryConnectionDirection.FCD_INPUT)
+add_component("Output0", conn_cls, (200.0, half_depth, 100.0), 90.0) \
+    .set_editor_property("m_direction", unreal.FactoryConnectionDirection.FCD_OUTPUT)
+unreal.BlueprintEditorLibrary.compile_blueprint(station_bp)
+
+clearance = unreal.FGClearanceData()
+clearance.import_text("(Type=CT_Default,ClearanceBox=(Min=(X=-395,Y=-295,Z=0),Max=(X=395,Y=295,Z=595),IsValid=True))")
+vanilla_storage = unreal.get_default_object(unreal.load_class(None, VANILLA_STORAGE))
+set_props(cdo(station_bp), {
+    "m_display_name": unreal.Text("Cargo Tube Station"),
+    "m_description": unreal.Text("Greybox prototype. Snaps to the side of a cargo tube.\n"
+                                 "Supply: fills from its conveyor input. Request: a pod fetches the item from the nearest Supply "
+                                 "station and the conveyor output drains it.\nConfigure with /ct in chat while standing next to it."),
+    "m_pod_class": pod_bp.generated_class(),
+    "m_clearance_data": [clearance],
+    "m_is_useable": True,
+    "m_interact_widget_soft_class": vanilla_storage.get_editor_property("m_interact_widget_soft_class"),
+})
+save(station_bp)
+
+station_desc = create_blueprint("Desc_CargoTubeStation", unreal.load_class(None, "/Script/FactoryGame.FGBuildingDescriptor"))
+unreal.BlueprintEditorLibrary.compile_blueprint(station_desc)
+set_props(cdo(station_desc), {
+    "m_buildable_class": station_bp.generated_class(),
+    "m_display_name": unreal.Text("Cargo Tube Station"),
+    "m_description": unreal.Text("Greybox prototype station for the CargoTube Network."),
+    "m_small_icon": icon,
+    "m_persistent_big_icon": icon,
+    "m_category": vanilla_desc.get_editor_property("m_category"),
+    "m_sub_categories": vanilla_desc.get_editor_property("m_sub_categories"),
+    "m_menu_priority": vanilla_desc.get_editor_property("m_menu_priority") + 0.6,
+})
+save(station_desc)
+
+storage_recipe_cls = unreal.load_class(None, VANILLA_STORAGE_RECIPE)
+storage_recipe = unreal.get_default_object(storage_recipe_cls) if storage_recipe_cls else vanilla_recipe
+station_recipe = create_blueprint("Recipe_CargoTubeStation", unreal.load_class(None, "/Script/FactoryGame.FGRecipe"))
+unreal.BlueprintEditorLibrary.compile_blueprint(station_recipe)
+set_props(cdo(station_recipe), {
+    "m_ingredients": [amount(i.get_editor_property("item_class"), i.get_editor_property("amount") * 2)
+                      for i in storage_recipe.get_editor_property("m_ingredients")],
+    "m_product": [amount(station_desc.generated_class(), 1)],
+    "m_produced_in": vanilla_recipe.get_editor_property("m_produced_in"),
+    "m_manufactoring_duration": vanilla_recipe.get_editor_property("m_manufactoring_duration"),
+})
+save(station_recipe)
+
+s = cdo(station_bp)
+log(f"station: pod={s.get_editor_property('m_pod_class')} widget={s.get_editor_property('m_interact_widget_soft_class')}")
+for h_ in sub.k2_gather_subobject_data_for_blueprint(station_bp):
+    o = BFL.get_object_for_blueprint(BFL.get_data(h_), station_bp)
+    if isinstance(o, unreal.SceneComponent):
+        extra = f" dir={o.get_editor_property('m_direction')}" if o.get_class() == conn_cls else ""
+        log(f"station component {o.get_name()} ({o.get_class().get_name()}) at {o.get_editor_property('relative_location')}{extra}")
+log("station recipe: " + ", ".join(f"{i.get_editor_property('amount')}x {i.get_editor_property('item_class').get_name()}"
+                                   for i in cdo(station_recipe).get_editor_property('m_ingredients')))
+
 # --- Report what actually got saved --------------------------------------------------------------
 h, b, d, r = cdo(holo_bp), cdo(build_bp), cdo(desc_bp), cdo(recipe_bp)
 log("holo: " + ", ".join(f"{p}={h.get_editor_property(p)}" for p in

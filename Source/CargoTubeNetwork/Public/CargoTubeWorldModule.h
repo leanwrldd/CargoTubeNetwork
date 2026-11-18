@@ -9,7 +9,7 @@ class UFGSchematic;
 
 /**
  * Root world module. Unlocks the cargo tube together with the vanilla Hypertube: it finds the
- * schematic that unlocks Recipe_PipeHyper and adds the cargo tube recipe to the same unlock, and
+ * schematic that unlocks Recipe_PipeHyper and adds the cargo tube and station recipes to the same unlock, and
  * grants the recipe directly on saves that already bought that schematic.
  */
 UCLASS()
@@ -28,7 +28,7 @@ private:
 
 	/** Kept referenced so the loaded classes are not garbage collected. */
 	UPROPERTY()
-	TSubclassOf<UFGRecipe> mRecipe;
+	TArray<TSubclassOf<UFGRecipe>> mRecipes;
 
 	UPROPERTY()
 	TSubclassOf<UFGRecipe> mHypertubeRecipe;

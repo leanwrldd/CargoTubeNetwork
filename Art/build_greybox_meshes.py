@@ -1,0 +1,63 @@
+# Greybox station and pod meshes, built headlessly in Blender:
+#   blender -b --factory-startup --python Art/build_greybox_meshes.py
+# Placeholders only; the real models are made separately (Art/Models/).
+#   SM_CargoTubeStation_Greybox: box, origin on the floor centre. Size = ACargoTubeStation::Footprint().
+#   SM_CargoPod_Greybox: capsule along +X, origin at its centre, sized to fit one lane.
+# Modelled in cm and exported with global_scale=0.01 (see build_tube_mesh.py).
+import math
+import os
+
+import bpy
+import bmesh
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "Export")
+
+STATION = (800.0, 600.0, 600.0)   # keep in sync with ACargoTubeStation::Footprint()
+POD_LENGTH, POD_DIAMETER = 250.0, 160.0
+
+
+def export(obj, name):
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    path = os.path.join(OUT, f"{name}.fbx")
+    bpy.ops.export_scene.fbx(filepath=path, use_selection=True, object_types={"MESH"}, global_scale=0.01,
+                             apply_unit_scale=True, apply_scale_options="FBX_SCALE_NONE",
+                             axis_forward="X", axis_up="Z", mesh_smooth_type="FACE", add_leaf_bones=False)
+    print(f"CTN-BLENDER: wrote {path}")
+
+
+def new_object(name):
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    mesh.materials.append(bpy.data.materials.new(f"M_{name}"))
+    return obj, mesh
+
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+os.makedirs(OUT, exist_ok=True)
+
+# Station: a plain box standing on its origin.
+obj, mesh = new_object("SM_CargoTubeStation_Greybox")
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=1.0)
+bmesh.ops.scale(bm, vec=STATION, verts=bm.verts)
+bmesh.ops.translate(bm, vec=(0, 0, STATION[2] / 2), verts=bm.verts)
+bm.to_mesh(mesh)
+bm.free()
+export(obj, "SM_CargoTubeStation_Greybox")
+
+# Pod: cylinder with hemispherical-ish caps along +X.
+obj, mesh = new_object("SM_CargoPod_Greybox")
+bm = bmesh.new()
+r = POD_DIAMETER / 2
+body = POD_LENGTH - POD_DIAMETER
+bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=12, radius=r)
+for v in bm.verts:   # stretch the sphere's middle into a cylinder along X
+    v.co.x += math.copysign(body / 2, v.co.x) if abs(v.co.x) > 1e-3 else 0.0
+for f in bm.faces:
+    f.smooth = True
+bm.to_mesh(mesh)
+bm.free()
+export(obj, "SM_CargoPod_Greybox")

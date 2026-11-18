@@ -8,7 +8,10 @@
 #include "FGSchematicManager.h"
 #include "Unlocks/FGUnlockRecipe.h"
 
-static const TCHAR* RecipePath = TEXT("/CargoTubeNetwork/Recipe_CargoTube.Recipe_CargoTube_C");
+static const TCHAR* RecipePaths[] = {
+	TEXT("/CargoTubeNetwork/Recipe_CargoTube.Recipe_CargoTube_C"),
+	TEXT("/CargoTubeNetwork/Recipe_CargoTubeStation.Recipe_CargoTubeStation_C"),
+};
 static const TCHAR* HypertubeRecipePath = TEXT("/Game/FactoryGame/Recipes/Buildings/Recipe_PipeHyper.Recipe_PipeHyper_C");
 
 UCargoTubeWorldModule::UCargoTubeWorldModule()
@@ -39,20 +42,27 @@ void UCargoTubeWorldModule::DispatchLifecycleEvent(ELifecyclePhase phase)
 	// unlock, so grant the recipe here. Adding an already-available recipe does nothing.
 	AFGSchematicManager* schematics = AFGSchematicManager::Get(world);
 	AFGRecipeManager* recipes = AFGRecipeManager::Get(world);
-	if (schematics && recipes && schematics->IsSchematicPurchased(schematic) && !recipes->IsRecipeAvailable(mRecipe))
+	if (!schematics || !recipes || !schematics->IsSchematicPurchased(schematic)) return;
+	for (const TSubclassOf<UFGRecipe>& recipe : mRecipes)
 	{
-		recipes->AddAvailableRecipe(mRecipe);
-		UE_LOG(LogCargoTube, Log, TEXT("%s already purchased, granted %s"), *schematic->GetName(), *mRecipe->GetName());
+		if (recipes->IsRecipeAvailable(recipe)) continue;
+		recipes->AddAvailableRecipe(recipe);
+		UE_LOG(LogCargoTube, Log, TEXT("%s already purchased, granted %s"), *schematic->GetName(), *recipe->GetName());
 	}
 }
 
 TSubclassOf<UFGSchematic> UCargoTubeWorldModule::PatchHypertubeSchematic()
 {
-	mRecipe = LoadClass<UFGRecipe>(nullptr, RecipePath);
-	mHypertubeRecipe = LoadClass<UFGRecipe>(nullptr, HypertubeRecipePath);
-	if (!mRecipe || !mHypertubeRecipe)
+	mRecipes.Reset();
+	for (const TCHAR* path : RecipePaths)
 	{
-		UE_LOG(LogCargoTube, Error, TEXT("Could not load recipe classes: ours=%d hypertube=%d"), mRecipe != nullptr, mHypertubeRecipe != nullptr);
+		if (TSubclassOf<UFGRecipe> recipe = LoadClass<UFGRecipe>(nullptr, path)) mRecipes.Add(recipe);
+		else UE_LOG(LogCargoTube, Error, TEXT("Could not load recipe %s"), path);
+	}
+	mHypertubeRecipe = LoadClass<UFGRecipe>(nullptr, HypertubeRecipePath);
+	if (mRecipes.IsEmpty() || !mHypertubeRecipe)
+	{
+		UE_LOG(LogCargoTube, Error, TEXT("Recipes missing: ours=%d hypertube=%d"), mRecipes.Num(), mHypertubeRecipe != nullptr);
 		return nullptr;
 	}
 
@@ -84,10 +94,11 @@ TSubclassOf<UFGSchematic> UCargoTubeWorldModule::PatchHypertubeSchematic()
 			TArray<TSubclassOf<UFGRecipe>>* list = recipesProp->ContainerPtrToValuePtr<TArray<TSubclassOf<UFGRecipe>>>(recipeUnlock);
 			if (!list->Contains(mHypertubeRecipe)) continue;
 
-			if (!list->Contains(mRecipe))
+			for (const TSubclassOf<UFGRecipe>& recipe : mRecipes)
 			{
-				list->Add(mRecipe);
-				UE_LOG(LogCargoTube, Log, TEXT("Added %s to %s (unlocks the Hypertube)"), *mRecipe->GetName(), *schematic->GetName());
+				if (list->Contains(recipe)) continue;
+				list->Add(recipe);
+				UE_LOG(LogCargoTube, Log, TEXT("Added %s to %s (unlocks the Hypertube)"), *recipe->GetName(), *schematic->GetName());
 			}
 			return schematic;
 		}

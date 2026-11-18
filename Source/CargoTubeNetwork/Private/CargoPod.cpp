@@ -42,6 +42,12 @@ ACargoPod::ACargoPod()
 	SetNetCullDistanceSquared(FMath::Square(300000.f));
 }
 
+void ACargoPod::PostInitializeComponents()
+{
+	Super::PostInitializeComponents();
+	if (mPodMesh) mMesh->SetStaticMesh(mPodMesh);
+}
+
 void ACargoPod::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
