@@ -1,0 +1,351 @@
+{
+  "units": "cm, UE axes (+X forward, +Z up)",
+  "tube_outer_diameter_cm": 600.0,
+  "segment_length_cm": 400.0,
+  "lane_centre_y_cm": 141.0,
+  "tube_centre_height_cm": 500.0,
+  "meshes": {
+    "SM_CargoTube_Segment": {
+      "fbx": "Art/Models/Export/SM_CargoTube_Segment.fbx",
+      "bounds_min_cm": [
+        0.0,
+        -300.0,
+        -300.0
+      ],
+      "bounds_max_cm": [
+        400.0,
+        300.0,
+        300.0
+      ],
+      "triangles": 3548,
+      "material_slots": [
+        "CT_Glass",
+        "CT_Paint_Orange",
+        "CT_Steel_Dark",
+        "CT_Steel"
+      ],
+      "sockets": {
+        "SOCKET_TubeEnd": {
+          "location_cm": [
+            400.0,
+            0.0,
+            0.0
+          ],
+          "yaw_deg": 0.0
+        },
+        "SOCKET_TubeStart": {
+          "location_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "yaw_deg": 180.0
+        }
+      }
+    },
+    "SM_CargoTube_SupportCradle": {
+      "fbx": "Art/Models/Export/SM_CargoTube_SupportCradle.fbx",
+      "bounds_min_cm": [
+        -50.0,
+        -334.1,
+        -380.0
+      ],
+      "bounds_max_cm": [
+        50.0,
+        334.1,
+        102.8
+      ],
+      "triangles": 300,
+      "material_slots": [
+        "CT_Paint_Orange",
+        "CT_Steel_Dark",
+        "CT_Steel"
+      ],
+      "sockets": {
+        "SOCKET_PoleTop": {
+          "location_cm": [
+            0.0,
+            0.0,
+            -380.0
+          ],
+          "yaw_deg": 0.0
+        }
+      }
+    },
+    "SM_CargoTube_SupportPole": {
+      "fbx": "Art/Models/Export/SM_CargoTube_SupportPole.fbx",
+      "bounds_min_cm": [
+        -35.1,
+        -35.1,
+        0.0
+      ],
+      "bounds_max_cm": [
+        35.1,
+        35.1,
+        100.0
+      ],
+      "triangles": 28,
+      "material_slots": [
+        "CT_Steel"
+      ],
+      "sockets": {}
+    },
+    "SM_CargoTube_SupportBase": {
+      "fbx": "Art/Models/Export/SM_CargoTube_SupportBase.fbx",
+      "bounds_min_cm": [
+        -150.0,
+        -150.0,
+        0.0
+      ],
+      "bounds_max_cm": [
+        150.0,
+        150.0,
+        38.0
+      ],
+      "triangles": 104,
+      "material_slots": [
+        "CT_Concrete",
+        "CT_Steel_Dark",
+        "CT_Steel"
+      ],
+      "sockets": {
+        "SOCKET_PoleBase": {
+          "location_cm": [
+            0.0,
+            0.0,
+            30.0
+          ],
+          "yaw_deg": 0.0
+        }
+      }
+    },
+    "SM_CargoTube_Pod": {
+      "fbx": "Art/Models/Export/SM_CargoTube_Pod.fbx",
+      "bounds_min_cm": [
+        -227.0,
+        -128.0,
+        -135.0
+      ],
+      "bounds_max_cm": [
+        227.0,
+        128.0,
+        134.0
+      ],
+      "triangles": 4056,
+      "material_slots": [
+        "CT_Paint_Light",
+        "CT_Paint_Orange",
+        "CT_Emissive",
+        "CT_Rubber",
+        "CT_Steel_Dark",
+        "CT_Steel"
+      ],
+      "sockets": {
+        "SOCKET_LiftHook": {
+          "location_cm": [
+            0.0,
+            0.0,
+            134.0
+          ],
+          "yaw_deg": 0.0
+        }
+      }
+    },
+    "SM_CargoTube_StationBase": {
+      "fbx": "Art/Models/Export/SM_CargoTube_StationBase.fbx",
+      "bounds_min_cm": [
+        -800.0,
+        -800.0,
+        0.0
+      ],
+      "bounds_max_cm": [
+        800.0,
+        800.0,
+        1035.0
+      ],
+      "triangles": 3896,
+      "material_slots": [
+        "CT_Concrete",
+        "CT_Paint_Orange",
+        "CT_Steel_Dark",
+        "CT_Glass",
+        "CT_Paint_Light",
+        "CT_Steel"
+      ],
+      "sockets": {
+        "SOCKET_Stack": {
+          "location_cm": [
+            0.0,
+            0.0,
+            1000.0
+          ],
+          "yaw_deg": 0.0
+        },
+        "SOCKET_Tube0": {
+          "location_cm": [
+            800.0,
+            0.0,
+            500.0
+          ],
+          "yaw_deg": 0.0
+        },
+        "SOCKET_Tube1": {
+          "location_cm": [
+            -800.0,
+            0.0,
+            500.0
+          ],
+          "yaw_deg": 180.0
+        }
+      }
+    },
+    "SM_CargoTube_StationModule": {
+      "fbx": "Art/Models/Export/SM_CargoTube_StationModule.fbx",
+      "bounds_min_cm": [
+        -800.0,
+        -800.0,
+        0.0
+      ],
+      "bounds_max_cm": [
+        800.0,
+        800.0,
+        835.0
+      ],
+      "triangles": 2432,
+      "material_slots": [
+        "CT_Steel_Dark",
+        "CT_Paint_Orange",
+        "CT_Steel",
+        "CT_Glass"
+      ],
+      "sockets": {
+        "SOCKET_ConveyorInL": {
+          "location_cm": [
+            -540.0,
+            -790.0,
+            100.0
+          ],
+          "yaw_deg": -90.0
+        },
+        "SOCKET_ConveyorInR": {
+          "location_cm": [
+            -540.0,
+            790.0,
+            100.0
+          ],
+          "yaw_deg": 90.0
+        },
+        "SOCKET_ConveyorOutL": {
+          "location_cm": [
+            540.0,
+            -790.0,
+            100.0
+          ],
+          "yaw_deg": -90.0
+        },
+        "SOCKET_ConveyorOutR": {
+          "location_cm": [
+            540.0,
+            790.0,
+            100.0
+          ],
+          "yaw_deg": 90.0
+        },
+        "SOCKET_Stack": {
+          "location_cm": [
+            0.0,
+            0.0,
+            800.0
+          ],
+          "yaw_deg": 0.0
+        }
+      }
+    },
+    "SM_CargoTube_Junction": {
+      "fbx": "Art/Models/Export/SM_CargoTube_Junction.fbx",
+      "bounds_min_cm": [
+        -800.0,
+        -800.0,
+        0.0
+      ],
+      "bounds_max_cm": [
+        800.0,
+        800.0,
+        970.0
+      ],
+      "triangles": 5496,
+      "material_slots": [
+        "CT_Concrete",
+        "CT_Steel",
+        "CT_Steel_Dark",
+        "CT_Glass",
+        "CT_Paint_Orange"
+      ],
+      "sockets": {
+        "SOCKET_Tube0": {
+          "location_cm": [
+            800.0,
+            0.0,
+            500.0
+          ],
+          "yaw_deg": 0.0
+        },
+        "SOCKET_Tube1": {
+          "location_cm": [
+            0.0,
+            800.0,
+            500.0
+          ],
+          "yaw_deg": 90.0
+        },
+        "SOCKET_Tube2": {
+          "location_cm": [
+            -800.0,
+            0.0,
+            500.0
+          ],
+          "yaw_deg": 180.0
+        },
+        "SOCKET_Tube3": {
+          "location_cm": [
+            0.0,
+            -800.0,
+            500.0
+          ],
+          "yaw_deg": 270.0
+        }
+      }
+    },
+    "SM_CargoTube_Turnaround": {
+      "fbx": "Art/Models/Export/SM_CargoTube_Turnaround.fbx",
+      "bounds_min_cm": [
+        -800.0,
+        -640.0,
+        0.0
+      ],
+      "bounds_max_cm": [
+        640.0,
+        640.0,
+        1130.0
+      ],
+      "triangles": 3224,
+      "material_slots": [
+        "CT_Concrete",
+        "CT_Steel",
+        "CT_Steel_Dark",
+        "CT_Glass",
+        "CT_Paint_Orange"
+      ],
+      "sockets": {
+        "SOCKET_Tube0": {
+          "location_cm": [
+            -800.0,
+            0.0,
+            500.0
+          ],
+          "yaw_deg": 180.0
+        }
+      }
+    }
+  }
+}
