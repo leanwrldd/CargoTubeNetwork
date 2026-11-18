@@ -169,7 +169,21 @@ set_props(cdo(build_bp), {
 })
 save(build_bp)
 
-# --- Descriptor: in the build menu next to the Hypertube ---------------------------------------
+# --- Build menu subcategory "Cargo Tubes" under Transport ---------------------------------------
+# A child of the vanilla Hypertubes subcategory, so it inherits the Transport category and the icon
+# (placeholder); only the name and the position in the menu change.
+VANILLA_SUBCAT = "/Game/FactoryGame/Interface/UI/InGame/BuildMenu/BuildCategories/Sub_Transport/SC_HyperTubes.SC_HyperTubes_C"
+subcat_bp = create_blueprint("SC_CargoTubes", unreal.load_class(None, VANILLA_SUBCAT))
+unreal.BlueprintEditorLibrary.compile_blueprint(subcat_bp)
+set_props(cdo(subcat_bp), {
+    "m_display_name": unreal.Text("Cargo Tubes"),
+    # right after Hypertubes (read from vanilla, so reruns don't keep adding)
+    "m_menu_priority": unreal.get_default_object(unreal.load_class(None, VANILLA_SUBCAT)).get_editor_property("m_menu_priority") + 0.5,
+})
+save(subcat_bp)
+SUBCATS = [subcat_bp.generated_class()]
+
+# --- Descriptor: in the Cargo Tubes subcategory ----------------------------------------------
 vanilla_desc = unreal.get_default_object(unreal.load_class(None, VANILLA_DESC))
 icon = unreal.load_asset(VANILLA_ICON)
 desc_bp = create_blueprint("Desc_CargoTube", unreal.load_class(None, "/Script/FactoryGame.FGBuildingDescriptor"))
@@ -181,8 +195,8 @@ set_props(cdo(desc_bp), {
     "m_small_icon": icon,
     "m_persistent_big_icon": icon,
     "m_category": vanilla_desc.get_editor_property("m_category"),
-    "m_sub_categories": vanilla_desc.get_editor_property("m_sub_categories"),
-    "m_menu_priority": vanilla_desc.get_editor_property("m_menu_priority") + 0.5,
+    "m_sub_categories": SUBCATS,
+    "m_menu_priority": 1.0,
 })
 save(desc_bp)
 
@@ -211,7 +225,6 @@ save(recipe_bp)
 # === Step 3: station and pod (greybox) ===========================================================
 STATION_FOOTPRINT = (800.0, 600.0, 600.0)   # ACargoTubeStation::Footprint()
 VANILLA_STORAGE = "/Game/FactoryGame/Buildable/Factory/StorageContainerMk1/Build_StorageContainerMk1.Build_StorageContainerMk1_C"
-VANILLA_STORAGE_RECIPE = "/Game/FactoryGame/Recipes/Buildings/Recipe_StorageContainerMk1.Recipe_StorageContainerMk1_C"
 
 
 def checked_mesh(name, expected):
@@ -291,18 +304,21 @@ set_props(cdo(station_desc), {
     "m_small_icon": icon,
     "m_persistent_big_icon": icon,
     "m_category": vanilla_desc.get_editor_property("m_category"),
-    "m_sub_categories": vanilla_desc.get_editor_property("m_sub_categories"),
-    "m_menu_priority": vanilla_desc.get_editor_property("m_menu_priority") + 0.6,
+    "m_sub_categories": SUBCATS,
+    "m_menu_priority": 2.0,
 })
 save(station_desc)
 
-storage_recipe_cls = unreal.load_class(None, VANILLA_STORAGE_RECIPE)
-storage_recipe = unreal.get_default_object(storage_recipe_cls) if storage_recipe_cls else vanilla_recipe
+STATION_COST = [  # DESIGN.md "Costs"
+    ("/Game/FactoryGame/Resource/Parts/Motor/Desc_Motor.Desc_Motor_C", 2),
+    ("/Game/FactoryGame/Resource/Parts/ElectromagneticControlRod/Desc_ElectromagneticControlRod.Desc_ElectromagneticControlRod_C", 5),
+    ("/Game/FactoryGame/Resource/Parts/Rubber/Desc_Rubber.Desc_Rubber_C", 10),
+    ("/Game/FactoryGame/Resource/Parts/ModularFrame/Desc_ModularFrame.Desc_ModularFrame_C", 10),
+]
 station_recipe = create_blueprint("Recipe_CargoTubeStation", unreal.load_class(None, "/Script/FactoryGame.FGRecipe"))
 unreal.BlueprintEditorLibrary.compile_blueprint(station_recipe)
 set_props(cdo(station_recipe), {
-    "m_ingredients": [amount(i.get_editor_property("item_class"), i.get_editor_property("amount") * 2)
-                      for i in storage_recipe.get_editor_property("m_ingredients")],
+    "m_ingredients": [amount(unreal.load_class(None, p), n) for p, n in STATION_COST],
     "m_product": [amount(station_desc.generated_class(), 1)],
     "m_produced_in": vanilla_recipe.get_editor_property("m_produced_in"),
     "m_manufactoring_duration": vanilla_recipe.get_editor_property("m_manufactoring_duration"),
@@ -326,6 +342,7 @@ log("holo: " + ", ".join(f"{p}={h.get_editor_property(p)}" for p in
 log("holo modes: " + ", ".join(str(h.get_editor_property(p)) for p in copy))
 log(f"build: mesh={b.get_editor_property('m_mesh')} length={b.get_editor_property('m_mesh_length')} "
     f"holo={b.get_editor_property('m_hologram_class')}")
+log(f"subcategory: {cdo(subcat_bp).get_editor_property('m_display_name')} priority={cdo(subcat_bp).get_editor_property('m_menu_priority')}")
 log(f"desc: subcats={d.get_editor_property('m_sub_categories')} priority={d.get_editor_property('m_menu_priority')}")
 log("recipe: " + ", ".join(f"{i.get_editor_property('amount')}x {i.get_editor_property('item_class').get_name()}"
                            for i in r.get_editor_property('m_ingredients'))

@@ -6,10 +6,10 @@
 
 ACargoTubeHologram::ACargoTubeHologram()
 {
-	// Vanilla Holo_PipeHyper values (bend 300, 2D bend 199, min bend 75), scaled with the tube.
-	mBendRadius = 300.f * CargoTube::ScaleVsHypertube;
-	mBendRadius2D = 199.f * CargoTube::ScaleVsHypertube;
-	mMinBendRadius = 75.f * CargoTube::ScaleVsHypertube;
+	// Vanilla Holo_PipeHyper is bend 300, 2D bend 199, min bend 75; see CargoTubeConstants.h for ours.
+	mBendRadius = CargoTube::BendRadiusCm;
+	mBendRadius2D = CargoTube::BendRadius2DCm;
+	mMinBendRadius = CargoTube::MinBendRadiusCm;
 	mMaxSplineLength = CargoTube::MaxSplineLengthCm;
 }
 

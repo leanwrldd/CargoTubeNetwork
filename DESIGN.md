@@ -17,3 +17,21 @@ This file records decisions that affect the code and the art.
   Fits inside one 8 m foundation width with room for supports, and leaves space for two lanes.
 - Implication: vanilla hypertube meshes, supports and attachments cannot be reused as is; the
   tube needs its own spline mesh, supports and clearance data.
+
+## Costs
+
+- **Cargo Tube Station**: 2 Motor, 5 Electromagnetic Control Rod, 10 Rubber, 10 Modular Frame
+  (regular, not Heavy). User decision, 2026-11-18. Set in `Scripts/create_assets.py` (`STATION_COST`).
+- **Cargo Tube**: placeholder, 4x the Hypertube's recipe per piece (`COST_MULTIPLIER`).
+
+## Build menu
+
+- All CargoTube buildables live in their own subcategory, **Cargo Tubes**, under Transport, right
+  after Hypertubes (`SC_CargoTubes`, a child of the vanilla `SC_HyperTubes`, so it borrows its icon
+  for now). New buildables' descriptors should use it too.
+
+## Placement notes
+
+- The tube mesh segment is 1 m long, like vanilla pipes and hypertubes. The pipe hologram rejects
+  pieces shorter than half the segment ("Pipe is too short!"), and its pre-click stub is only 2 m.
+- Bend radii: routing 1 diameter (6 m), minimum 1 radius (3 m), so the mesh does not pinch.
