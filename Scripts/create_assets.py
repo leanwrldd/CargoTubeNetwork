@@ -217,13 +217,14 @@ MANIFEST = json.load(open(os.path.join(MODELS, "manifest.json"), encoding="utf-8
 
 
 def art_mesh(src, asset_name):
-    """Imports an art mesh (Art/Export/Art_<src>.fbx, see Art/mirror_art_for_ue.py) as /CargoTubeNetwork/Mesh/<asset_name>, checks it against
+    """Imports an art FBX (Art/Models/Export) as /CargoTubeNetwork/Mesh/<asset_name>, checks it against
     manifest.json (size, and Y not mirrored), and gives it the slot materials. Deletes any existing
     asset first, because a reimport keeps the old import scale."""
     if find(f"{ROOT}/Mesh/{asset_name}") is not None:
         lib.delete_asset(f"{ROOT}/Mesh/{asset_name}")
-    # Art_<src>.fbx = the art FBX re-exported mirrored on Y by Art/mirror_art_for_ue.py (UE's importer flips Y).
-    m = import_mesh(f"Art_{src}", src_dir=EXPORT, asset_name=asset_name)
+    # Since art commit c8fb739 the art thread exports pre-mirrored on Y for UE, so import its FBX as is.
+    # (bc5a650 imported Art/Export/Art_*.fbx from Art/mirror_art_for_ue.py instead; that step is retired.)
+    m = import_mesh(src, src_dir=MODELS, asset_name=asset_name)
     b = m.get_bounding_box()
     want_min, want_max = MANIFEST[src]["bounds_min_cm"], MANIFEST[src]["bounds_max_cm"]
     got_min, got_max = (b.min.x, b.min.y, b.min.z), (b.max.x, b.max.y, b.max.z)

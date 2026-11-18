@@ -1,3 +1,12 @@
+# RETIRED 2026-11-18: since art commit c8fb739 the art thread mirrors Y in its own export, so running
+# this on the current Art/Models/Export files would flip them back. Kept for reference; it refuses to run
+# unless CTN_FORCE_MIRROR=1 is set.
+import os as _os
+import sys as _sys
+if _os.environ.get("CTN_FORCE_MIRROR") != "1":
+    print("CTN-MIRROR: retired (art export is pre-mirrored since c8fb739); set CTN_FORCE_MIRROR=1 to run anyway")
+    _sys.exit(0)
+
 # Re-exports the art thread's FBXs (Art/Models/Export, read-only here) for UE, mirrored on Y:
 #   blender -b --factory-startup --python Art/mirror_art_for_ue.py
 # The art script models in UE axes (+Y = UE right) inside Blender's right-handed space, and UE's FBX
