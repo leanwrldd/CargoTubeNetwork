@@ -12,10 +12,14 @@ sockets for every mesh are in `Export/manifest.json` (cm, UE axes).
 - Modelled in metres and exported with `global_scale=1.0, apply_unit_scale=True,
   apply_scale_options=FBX_SCALE_NONE, axis_forward=X, axis_up=Z`. That writes the same file as the
   greybox script (cm values x 0.01), so import with `import_uniform_scale = 1`.
-- **Check the bounds after import** against `manifest.json`. The segment should be 0..100 x -798..798 x
-  -798..798. If X comes in mirrored, or the mesh is 100x off, fix it on the import side. When
-  reimporting over an existing asset, its stored `import_uniform_scale` is kept, so delete the asset
-  or reset its import data first.
+- **The files are pre-mirrored on Y for UE** (since 2026-11-18). UE's FBX importer flipped Y on the
+  earlier export (StationBase landed at Y -405..987). The exporter now writes a Y-mirrored copy with
+  faces reversed and sockets mirrored, so the UE import comes out in the coordinates `manifest.json`
+  lists. That makes `Art/mirror_art_for_ue.py` unnecessary. Reopened in Blender, these FBXs look
+  mirrored. That's expected.
+- **Check the bounds after import** against `manifest.json`. StationBase should be Y -987..405 and the
+  segment 0..100 x -798..798 x -798..798. When reimporting over an existing asset, its stored
+  `import_uniform_scale` is kept, so delete the asset or reset its import data first.
 - Sockets are `SOCKET_*` empties parented to each mesh. UE should import them as static mesh sockets.
 - Bevels are already applied. UV0 comes from Smart UV Project, so let UE generate the lightmap UVs.
 - No collision is authored. The tube and station already use box collision on the C++ side.

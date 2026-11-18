@@ -1000,19 +1000,47 @@ def build_turnaround(col):
 
 # ---------------------------------------------------------------- export
 def export(obj):
-    for o in bpy.context.view_layer.objects:
-        o.select_set(o == obj or o.parent == obj)
-    bpy.context.view_layer.objects.active = obj
+    """Writes obj to Export/<name>.fbx for UE. UE's FBX importer flips Y on these files (seen 2026-11-18:
+    StationBase came in at Y -405..987 instead of -987..405), so a temporary copy mirrored on Y, with
+    faces reversed and sockets mirrored, is what gets exported. The manifest stays in true UE coordinates."""
     out = os.path.join(EXPORT, obj.name + ".fbx")
+    me_ue = obj.data.copy()
+    bm = bmesh.new()
+    bm.from_mesh(me_ue)
+    bmesh.ops.transform(bm, matrix=Matrix.Diagonal((1.0, -1.0, 1.0, 1.0)), verts=bm.verts)
+    bmesh.ops.reverse_faces(bm, faces=bm.faces)
+    bm.to_mesh(me_ue)
+    bm.free()
     held = {c: c.name for c in obj.children}
-    for c in obj.children:  # Blender names are global; UE wants plain SOCKET_<name>
-        c.name = c.name.split("__", 1)[1]
+    for c in obj.children:            # free the plain names for the export copy
+        c.name = c.name + "__held"
+    real_name = obj.name
+    obj.name = real_name + "__held"
+    tmp = bpy.data.objects.new(real_name, me_ue)
+    bpy.context.scene.collection.objects.link(tmp)
+    temps = [tmp]
+    sockets = {}
+    for c, n in held.items():
+        sname = n.split("__", 1)[1]
+        e = bpy.data.objects.new(sname, None)
+        e.location = (c.location.x, -c.location.y, c.location.z)
+        e.rotation_euler = (0, 0, -c.rotation_euler.z)
+        e.parent = tmp
+        bpy.context.scene.collection.objects.link(e)
+        temps.append(e)
+        sockets[sname] = {"location_cm": [round(v * 100, 1) for v in c.location],
+                          "yaw_deg": round(math.degrees(c.rotation_euler.z), 1)}
+    for o in bpy.context.view_layer.objects:
+        o.select_set(o in temps)
+    bpy.context.view_layer.objects.active = tmp
     bpy.ops.export_scene.fbx(filepath=out, use_selection=True, object_types={"MESH", "EMPTY"},
                              global_scale=1.0, apply_unit_scale=True, apply_scale_options="FBX_SCALE_NONE",
                              axis_forward="X", axis_up="Z", mesh_smooth_type="FACE", add_leaf_bones=False,
                              use_mesh_modifiers=True, bake_space_transform=False)
-    sockets = {c.name: {"location_cm": [round(v * 100, 1) for v in c.location],
-                        "yaw_deg": round(math.degrees(c.rotation_euler.z), 1)} for c in obj.children}
+    for o in temps:
+        bpy.data.objects.remove(o)
+    bpy.data.meshes.remove(me_ue)
+    obj.name = real_name
     for c, n in held.items():
         c.name = n
     me = obj.data
