@@ -116,7 +116,7 @@ void ACargoPod::Tick(float dt)
 		if (mTimer >= LoadSeconds)
 		{
 			ACargoTubeStation* supplier = mSupplier.Get();
-			UFGInventoryComponent* from = supplier ? supplier->GetStorageInventory() : nullptr;
+			UFGInventoryComponent* from = supplier ? supplier->GetStationInventory() : nullptr;
 			const TSubclassOf<UFGItemDescriptor> item = home->GetItem();
 			if (from && item && supplier->GetItem() == item)
 			{
@@ -151,7 +151,7 @@ void ACargoPod::Tick(float dt)
 		mTimer += dt;
 		if (mTimer >= LoadSeconds)
 		{
-			UFGInventoryComponent* to = home->GetStorageInventory();
+			UFGInventoryComponent* to = home->GetStationInventory();
 			if (to && mCargoItem && mCargoCount > 0)
 				mCargoCount -= to->AddStack(FInventoryStack(mCargoCount, mCargoItem), true);
 			if (mCargoCount <= 0)

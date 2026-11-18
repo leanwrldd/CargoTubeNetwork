@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Hologram/FGFactoryHologram.h"
+#include "Hologram/FGBuildableHologram.h"
 #include "CargoTubeStationHologram.generated.h"
 
 class ACargoTubeBuildable;
@@ -11,7 +11,7 @@ class ACargoTubeBuildable;
  * aimed at, aligned with the tube. Cannot be built anywhere else.
  */
 UCLASS()
-class CARGOTUBENETWORK_API ACargoTubeStationHologram : public AFGFactoryHologram
+class CARGOTUBENETWORK_API ACargoTubeStationHologram : public AFGBuildableHologram
 {
 	GENERATED_BODY()
 

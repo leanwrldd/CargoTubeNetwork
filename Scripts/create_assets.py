@@ -413,7 +413,6 @@ unreal.BlueprintEditorLibrary.compile_blueprint(station_bp)
 clearance = unreal.FGClearanceData()
 hx, hy, hz = STATION_FOOTPRINT[0] / 2 - 5, STATION_FOOTPRINT[1] / 2 - 5, STATION_FOOTPRINT[2] - 5
 clearance.import_text(f"(Type=CT_Default,ClearanceBox=(Min=(X={-hx},Y={-hy},Z=0),Max=(X={hx},Y={hy},Z={hz}),IsValid=True))")
-vanilla_storage = unreal.get_default_object(unreal.load_class(None, VANILLA_STORAGE))
 set_props(cdo(station_bp), {
     "m_display_name": unreal.Text("Cargo Tube Station"),
     "m_description": unreal.Text("Greybox prototype. Snaps to the side of a cargo tube.\n"
@@ -421,8 +420,6 @@ set_props(cdo(station_bp), {
                                  "station and the conveyor output drains it.\nConfigure with /ct in chat while standing next to it."),
     "m_pod_class": pod_bp.generated_class(),
     "m_clearance_data": [clearance],
-    "m_is_useable": True,
-    "m_interact_widget_soft_class": vanilla_storage.get_editor_property("m_interact_widget_soft_class"),
 })
 save(station_bp)
 
@@ -457,7 +454,7 @@ set_props(cdo(station_recipe), {
 save(station_recipe)
 
 s = cdo(station_bp)
-log(f"station: pod={s.get_editor_property('m_pod_class')} widget={s.get_editor_property('m_interact_widget_soft_class')}")
+log(f"station: pod={s.get_editor_property('m_pod_class')}")
 for h_ in sub.k2_gather_subobject_data_for_blueprint(station_bp):
     o = BFL.get_object_for_blueprint(BFL.get_data(h_), station_bp)
     if isinstance(o, unreal.SceneComponent):
