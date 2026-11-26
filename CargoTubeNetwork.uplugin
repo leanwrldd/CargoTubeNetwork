@@ -30,7 +30,8 @@
 		},
 		{
 			"Name": "AbstractInstance",
-			"Enabled": true
+			"Enabled": true,
+			"BasePlugin": true
 		}
 	],
 	"SemVersion": "0.2.0",
