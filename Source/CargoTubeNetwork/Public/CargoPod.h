@@ -2,37 +2,92 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "FGActorRepresentationInterface.h"
+#include "FGInventoryComponent.h"
 #include "CargoTubeRouting.h"
 #include "CargoPod.generated.h"
 
+class ACargoTubeBuildable;
+class ACargoTubeJunction;
 class ACargoTubeStation;
 class UFGItemDescriptor;
 class UStaticMesh;
 class UStaticMeshComponent;
+class UNiagaraComponent;
 
+/** New values go at the end: the station replicates the state as a number for its UI. */
 UENUM(BlueprintType)
 enum class ECargoPodState : uint8
 {
-	IdleAtHome,
+	IdleAtHome,      // docked inside its home station
 	ToSupplier,
-	Loading,
+	Loading,         // docked inside the supply station
 	ToHome,
-	Unloading,
+	Unloading,       // docked inside its home station
+	Docking,         // moving from the tube lane through the hatch into a station
+	Undocking,       // moving from inside a station back out into the lane
+	WaitingForDock,  // stopped in the lane: another pod holds that station's dock
+	Parking,         // riding the lift from the home dock up to its bay
+	Unparking,       // riding the lift from its bay down to the home dock
+};
+
+/** What clients need to draw the pod smoothly: where it is along which tube, and how fast it goes. */
+USTRUCT()
+struct FCargoPodNetMotion
+{
+	GENERATED_BODY()
+
+	/** Null while the pod is off the tube (docking, docked, undocking, crossing a junction). */
+	UPROPERTY()
+	TObjectPtr<ACargoTubeBuildable> Tube;
+
+	/** Set while the pod crosses a junction from InPort to OutPort; Distance then runs along the crossing. */
+	UPROPERTY()
+	TObjectPtr<ACargoTubeJunction> Junction;
+
+	UPROPERTY()
+	int8 InPort = -1;
+
+	UPROPERTY()
+	int8 OutPort = -1;
+
+	UPROPERTY()
+	float Distance = 0.f;
+
+	/** +1 or -1: which way along the spline the pod travels (also picks its lane). */
+	UPROPERTY()
+	int8 Direction = 1;
+
+	UPROPERTY()
+	float Speed = 0.f;
+
+	/** 0 = top tier (accelerating / braking), 1 = bottom tier (cruising). */
+	UPROPERTY()
+	float TierProgress = 0.f;
+
+	UPROPERTY()
+	FVector_NetQuantize10 FreeLocation = FVector::ZeroVector;
+
+	UPROPERTY()
+	FRotator FreeRotation = FRotator::ZeroRotator;
 };
 
 /**
- * Self-propelled cargo pod (greybox, step 3). A plain replicated actor, not an AFGVehicle.
+ * Self-propelled cargo pod (greybox). A plain replicated actor, not an AFGVehicle.
  *
  * Owned by one Request station ("home"). The server runs the whole trip in Tick (game thread, so
- * touching inventories is safe): when home is short, route to the nearest Supply station with
- * stock, wait LoadSeconds while loading, ride home, unload, repeat. Movement replicates through
- * the actor's replicated movement; state and cargo replicate for display.
+ * touching inventories is safe): it waits docked inside its home station; when home is short it undocks
+ * into the lane, rides to the nearest Supply station holding the item, docks inside it (one pod per dock,
+ * first come first served), loads, undocks, rides home, docks and unloads.
  *
- * Not saved: pods are respawned by their station on load, and cargo in transit is lost (prototype).
- * Single lane per direction: a pod rides in the lane to the right of its travel direction.
+ * Motion (DESIGN.md "Pod motion"): accelerates from rest to PodMaxSpeedCmPerSec, slows for tight bends
+ * (lateral acceleration limit) and brakes to stop exactly at the end of its route.
+ *
+ * Clients get FCargoPodNetMotion instead of replicated movement and extrapolate along the tube spline.
+ * Not saved: pods are respawned (docked) by their station on load; cargo in transit is lost (prototype).
  */
 UCLASS()
-class CARGOTUBENETWORK_API ACargoPod : public AActor
+class CARGOTUBENETWORK_API ACargoPod : public AActor, public IFGActorRepresentationInterface
 {
 	GENERATED_BODY()
 
@@ -41,22 +96,77 @@ public:
 
 	virtual void PostInitializeComponents() override;
 	virtual void Tick(float dt) override;
+	virtual void EndPlay(const EEndPlayReason::Type reason) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
-	/** Server: called by the station right after spawning. Parks the pod at home. */
-	void InitHome(ACargoTubeStation* home);
+	// Begin IFGActorRepresentationInterface (only registered while highlighted)
+	virtual bool AddAsRepresentation() override;
+	virtual bool UpdateRepresentation() override;
+	virtual bool RemoveAsRepresentation() override;
+	virtual bool IsActorStatic() override { return false; }
+	virtual FVector GetRealActorLocation() override { return GetActorLocation(); }
+	virtual FRotator GetRealActorRotation() override { return GetActorRotation(); }
+	virtual UTexture2D* GetActorRepresentationTexture() override;
+	virtual UMaterialInterface* GetActorRepresentationCompassMaterial() override;
+	virtual FText GetActorRepresentationText() override;
+	virtual FLinearColor GetActorRepresentationColor() override;
+	virtual ERepresentationType GetActorRepresentationType() override { return ERepresentationType::RT_Default; }
+	virtual bool GetActorShouldShowInCompass() override { return mHighlighted; }
+	virtual bool GetActorShouldShowOnMap() override { return mHighlighted; }
+	virtual ECompassViewDistance GetActorCompassViewDistance() override { return ECompassViewDistance::CVD_Always; }
+	// End IFGActorRepresentationInterface
+
+	/**
+	 * Server: highlight like a highlighted map marker: compass + map icon and the marker beam on the pod.
+	 * Applies to every player. Replicated; pods spawned while any pod is highlighted start highlighted.
+	 */
+	void SetHighlighted(bool highlighted);
+	bool IsHighlighted() const { return mHighlighted; }
+
+	/** Server: highlights or clears every pod in the world. Returns how many pods there are. */
+	static int32 SetAllHighlighted(UWorld* world, bool highlighted);
+
+	/** Server: called by the station right after spawning. Parks the pod in its bay inside home (the dock, for bay 0 without modules). */
+	void InitHome(ACargoTubeStation* home, int32 bay = 0);
+
+	/** Items this pod carries, or has set out to fetch: the station counts them against its shortage. */
+	int32 GetCommittedLoad() const { return mCargoCount + mPlannedLoad; }
 
 	bool IsIdleAtHome() const { return mState == ECargoPodState::IdleAtHome; }
+
+	/** Server: still resting after unloading (loading and unloading are instant; this is the transfer time instead). */
+	bool IsCoolingDown() const { return mCooldownLeft > 0.f; }
+
+	/** Bay at home this pod waits in, NoBay while it is out of the bay column (see ACargoTubeStation::EnterBayColumn). */
+	int32 GetBay() const { return mBay; }
+	/** Out of the column. Bays are signed (negative = in a module under the station), so not -1. */
+	static constexpr int32 NoBay = MIN_int32;
+	/** Server, called by the home station as pods push each other along the column. Rides the lift there if idle. */
+	void SetBay(int32 bay);
 	ECargoPodState GetState() const { return mState; }
 	int32 GetCargoCount() const { return mCargoCount; }
+	TSubclassOf<UFGItemDescriptor> GetCargoItem() const { return mCargoItem; }
+	/** Server, right after InitHome on load: puts saved cargo back aboard; the idle pod then docks and unloads it. */
+	void RestoreCargo(const FInventoryStack& stack);
+	float GetSpeedCmPerSec() const { return HasAuthority() ? mSpeed : mNet.Speed; }
+
+	/**
+	 * Seconds a pod needs to ride `legs` from rest to rest with the real motion model (acceleration, braking to stop
+	 * at the end, bend speed limits; no other pods). Simulated in 0.1 s steps; meant for a cached estimate, not per frame.
+	 */
+	static float EstimateTravelSeconds(const UObject* worldContext, const TArray<FCargoTubeLeg>& legs);
+
+	/** Server: where the pod is in a lane, for following. False while it is not travelling on a tube. */
+	bool GetLanePosition(const ACargoTubeBuildable*& outTube, float& outDistance, int8& outDirection, bool& outBottomTier) const;
+
+	/** Server: every pod travelling on `tube` (distance, direction, bottom tier), from a per-frame index. */
+	static void ForEachPodOnTube(UWorld* world, const ACargoTubeBuildable* tube, TFunctionRef<void(const ACargoPod*, float, int8, bool)> visit);
 
 	/** Mesh for the pod body. Set on the Blueprint (BP_CargoPod); swap here for the real model. */
 	UPROPERTY(EditDefaultsOnly, Category = "CargoTube")
 	TObjectPtr<UStaticMesh> mPodMesh;
 
-	UPROPERTY(EditDefaultsOnly, Category = "CargoTube")
-	float SpeedCmPerSec = 2000.f;
-
+	/** Unused since the mod settings took over (Pods > Loading / Unloading Time); kept so BP_CargoPod still loads cleanly. */
 	UPROPERTY(EditDefaultsOnly, Category = "CargoTube")
 	float LoadSeconds = 3.f;
 
@@ -66,17 +176,77 @@ public:
 
 private:
 	void TickIdle();
-	/** Moves along mLegs; returns true on arrival. False with empty legs = route broke. */
+	/** Moves along mLegs with the speed profile; returns true on arrival (at rest). False with empty legs = route broke. */
 	bool TickTravel(float dt);
-	void PlaceAt(const FCargoTubeLeg& leg, float distance);
+	/** Speed limit from max speed and the bends ahead (no stop). */
+	float CruiseLimit() const;
+	/**
+	 * Speed cap for the next junction on the route (ACargoTubeJunction): books the crossing once near, then slows just
+	 * enough to arrive at the planned slot, or brakes to stop at the port when the exit tube is full. Inside a
+	 * crossing it reports progress instead.
+	 */
+	float JunctionLimit();
+	/** At the entry port: true if the pod may cross now (safety rule), and marks it inside. Logs a wait once. */
+	bool EnterJunction(const FCargoTubeLeg& leg);
+	void ReleaseJunction();
+	/** Speed cap from the pod ahead in the same tube, lane and tier; outBlocked when it must stand still. */
+	float FollowLimit(bool& outBlocked) const;
+	float RemainingRouteDistance() const;
+	/** Point `ahead` cm further along the route; false past its end. */
+	bool RoutePoint(float ahead, FVector& out) const;
+	void PoseAt(const FCargoTubeLeg& leg, float distance, float tierProgress, FVector& outLocation, FRotator& outRotation) const;
+	/** Centre-line point and travel direction on a tube or junction leg; false when its tube or junction is gone. */
+	static bool LegPoint(const FCargoTubeLeg& leg, float distance, FVector& outLocation, FVector& outDirection);
+	void PlaceAt(const FCargoTubeLeg& leg, float distance, float tierProgress);
+
+	/** Docks at `station` if its dock is free, else waits in the lane. `after` runs once docked. */
+	void TryDock(ACargoTubeStation* station, ECargoPodState after);
+	void BeginDock(ACargoTubeStation* station, ECargoPodState after);
+	/** Leaves the current dock towards the start of mLegs; `after` runs once in the lane. */
+	void BeginUndock(ECargoPodState after);
+	/** Returns true when the dock move has finished. */
+	bool TickDockMove(float dt);
+	/** Straight move inside home between bay and dock (state Parking or Unparking); `after` runs at the end. */
+	void BeginLift(const FVector& to, ECargoPodState state, ECargoPodState after);
+	/** Takes the home dock (true if it is ours now). */
+	bool ClaimHomeDock();
+	/** Holding the home dock: from wherever the pod waits, get into the dock, then unload or undock towards `after`. */
+	void LeaveBayThen(ECargoPodState after);
+	void ReleaseDock();
+	/** From wherever the pod is (on the last leg's end), routes home; aborts if there is no route. */
+	void HeadHome();
+
 	void AbortToHome(const TCHAR* why);
 	void SetState(ECargoPodState state);
+	void UpdateNetMotion();
+	void TickClient(float dt);
 
-	UPROPERTY(VisibleAnywhere)
+	UPROPERTY(VisibleAnywhere, Category = "CargoTube")
 	TObjectPtr<UStaticMeshComponent> mMesh;
 
-	UPROPERTY(Replicated)
+	UPROPERTY(ReplicatedUsing = OnRep_State)
 	ECargoPodState mState = ECargoPodState::IdleAtHome;
+
+	UFUNCTION()
+	void OnRep_State(ECargoPodState previous);
+
+	/** One-shot sounds on state changes (hatch, docking, depart whoosh, load/unload). All machines but dedicated servers. */
+	void PlayStateSound(ECargoPodState from, ECargoPodState to);
+	bool mTravelLoopPlaying = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Highlighted)
+	bool mHighlighted = false;
+
+	UFUNCTION()
+	void OnRep_Highlighted();
+	/** All machines but dedicated servers: spawns or removes the beam to match mHighlighted. */
+	void UpdateHighlightBeam();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> mBeamMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraComponent> mBeamFX;
 
 	UPROPERTY(Replicated)
 	TSubclassOf<UFGItemDescriptor> mCargoItem;
@@ -84,10 +254,54 @@ private:
 	UPROPERTY(Replicated)
 	int32 mCargoCount = 0;
 
+	UPROPERTY(Replicated)
+	FCargoPodNetMotion mNet;
+
 	TWeakObjectPtr<ACargoTubeStation> mHome;
 	TWeakObjectPtr<ACargoTubeStation> mSupplier;
+	/** Which bay at home this pod waits in, NoBay while out of the column. Changes as pods push each other along. */
+	int32 mBay = NoBay;
+	/** Set when it leaves for a supplier, cleared once loaded (the cargo counts from then on). */
+	int32 mPlannedLoad = 0;
+
+public:
+	/** The station this pod is fetching from while out on a trip (ToSupplier, Loading), else null. */
+	ACargoTubeStation* GetSupplier() const
+	{
+		// WaitingForDock is left out: it happens at home too, where mSupplier still names the last supplier.
+		return mState == ECargoPodState::ToSupplier || mState == ECargoPodState::Loading ? mSupplier.Get() : nullptr;
+	}
+
+private:
 	TArray<FCargoTubeLeg> mLegs;
 	int32 mLegIndex = 0;
 	float mLegDistance = 0.f;
 	float mTimer = 0.f;
+	/** Seconds of rest left after unloading (server). Not saved: pods respawn rested. */
+	float mCooldownLeft = 0.f;
+	float mSpeed = 0.f;
+	float mTierProgress = 0.f;
+	bool mBottomTier = false;
+
+	/** The junction this pod has booked or is crossing (server). At most one at a time, so pods never deadlock across two. */
+	TWeakObjectPtr<ACargoTubeJunction> mHeldJunction;
+	bool mJunctionWaitLogged = false;
+
+	// Dock move (server).
+	TWeakObjectPtr<ACargoTubeStation> mDockStation;   // the station whose dock we hold or wait for
+	ECargoPodState mAfterDock = ECargoPodState::IdleAtHome;
+	FVector mMoveFrom = FVector::ZeroVector;
+	FVector mMoveTo = FVector::ZeroVector;
+	FVector mMoveMid = FVector::ZeroVector;   // lane point at hatch (axis) height
+	bool mMoveVerticalFirst = true;
+	bool mMoveStraight = false;   // lift moves: one eased leg, from -> to
+	FQuat mRotFrom = FQuat::Identity;
+	FQuat mRotTo = FQuat::Identity;
+
+	// Client smoothing.
+	float mClientDistance = 0.f;
+	float mClientTier = 0.f;
+	TWeakObjectPtr<ACargoTubeBuildable> mClientTube;
+	TWeakObjectPtr<ACargoTubeJunction> mClientJunction;
+	int8 mClientInPort = -1;
 };

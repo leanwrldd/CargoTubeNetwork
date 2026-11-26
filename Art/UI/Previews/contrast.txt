@@ -1,0 +1,9 @@
+10 pt text at 50 % opacity, WCAG contrast ratio (>= 3.0 is readable for UI labels)
+  card centre          #262626  white 4.89  orange 2.59
+  panel centre         #272520  white 4.92  orange 2.61
+  main area (top)      #353535  white 4.36  orange 2.34
+  main area (bottom)   #303030  white 4.54  orange 2.42
+  name field           #393939  white 4.21  orange 2.27
+  left screen          #1b1b1b  white 5.20  orange 2.72
+  tray                 #2d2d2d  white 4.66  orange 2.48
+  worst case 2.27

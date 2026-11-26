@@ -10,6 +10,9 @@ public class CargoTubeNetwork : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject",
 			"Engine",
+			"UMG", "Slate", "SlateCore", "InputCore", "EnhancedInput",   // station UI
+			"AkAudio",   // base-game Wwise sounds
+			"Niagara",   // pod highlight beam
 		});
 
 		// Header stubs
@@ -17,6 +20,6 @@ public class CargoTubeNetwork : ModuleRules
 			"DummyHeaders",
 		});
 
-		PublicDependencyModuleNames.AddRange(new string[] {"FactoryGame", "SML"});
+		PublicDependencyModuleNames.AddRange(new string[] {"FactoryGame", "SML", "AbstractInstance"});
 	}
 }

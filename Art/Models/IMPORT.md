@@ -16,7 +16,8 @@ sockets for every mesh are in `Export/manifest.json` (cm, UE axes).
   earlier export (StationBase landed at Y -405..987). The exporter now writes a Y-mirrored copy with
   faces reversed and sockets mirrored, so the UE import comes out in the coordinates `manifest.json`
   lists. That makes `Art/mirror_art_for_ue.py` unnecessary. Reopened in Blender, these FBXs look
-  mirrored. That's expected.
+  mirrored. That's expected. Keep the reversed faces: UE keeps the file's winding (tested 2026-11-20 with a
+  cube). The inside-out station seen in game that day was a stale import from the retired mirror script.
 - **Check the bounds after import** against `manifest.json`. StationBase should be Y -987..405 and the
   segment 0..100 x -798..798 x -798..798. When reimporting over an existing asset, its stored
   `import_uniform_scale` is kept, so delete the asset or reset its import data first.
@@ -27,6 +28,12 @@ sockets for every mesh are in `Export/manifest.json` (cm, UE axes).
   glass parts.
 
 ## Material slots (shared names across all meshes)
+
+Surface wear (2026-11-23): the build script writes `Textures/T_CT_Grime.png` (R blotches, G vertical rain streaks,
+B speckle, tileable). `Scripts/create_assets.py` imports it as `/CargoTubeNetwork/Textures/T_CT_Grime` (linear,
+masks) and every slot material except glass and the glows samples it world-space triplanar, 4 m per repeat, so it
+needs no UVs and follows bent tubes. Dirt pulls the colour toward a brown-grey and roughens it; the amount is per
+slot (`GRIME_AMOUNT`, kept the same in both scripts). The Blender previews use the same recipe.
 
 | Slot | Look |
 |---|---|
@@ -39,6 +46,7 @@ sockets for every mesh are in `Export/manifest.json` (cm, UE axes).
 | CT_Hazard | yellow hazard paint |
 | CT_Glass | clear glass, translucent |
 | CT_Emissive | light-blue glow (lamps, lane lights) |
+| CT_Fluid | liquid seen through glass (fluid station tanks, fluid pod), no wear |
 
 ## Meshes
 
@@ -46,8 +54,11 @@ sockets for every mesh are in `Export/manifest.json` (cm, UE axes).
 |---|---|
 | SM_CargoTube_Segment | Drop-in for the greybox spline mesh: 1 m along +X from the tube axis, tiles every segment. |
 | SM_CargoTube_Pod | Pod centre = lane centre (Y = +-372.8, Z = 0 in tube space). Bogies wrap a rail whose top is at Z = -249.2. |
-| SM_CargoTube_StationBase | Drop-in for the station greybox: origin on the floor centre, -Y faces the tube. `SOCKET_TubeAttach` (0, -1210, 800) matches `TubeAttachLocal()`. The conveyor port housings sit at the Blueprint's Input0/Output0 (-200/200, 400, 100). Its clamp arms reach past the footprint, round the tube (down to Y = -987), outside the tube radius. |
-| SM_CargoTube_StationModule | Optional stackable top (8 m, `SOCKET_Stack` at the base's 1600). The code has no module yet. It has its own port housings at (-260/260, 400, 135). |
+| SM_CargoTube_StationBase | Drop-in for the station greybox: origin on the floor centre, -Y faces the tube. `SOCKET_TubeAttach` (0, -1255, 800) matches `TubeAttachLocal()`. One two-way belt port, `SOCKET_Conveyor0` at (0, 400, 100), and a power connector above it, `SOCKET_PowerConnection` at (0, 400, 300), where `ACargoTubeStation` puts `mPowerConnection` (keep the two in step if either moves). Restyled 2026-11-23 after Refined Power's modular reactor: a capsule body (flat long sides, round ends, wall 55 cm in) inside four free-standing corner columns, ring flanges, two rows of large curved cladding plates (vents, stencil plates) on the service level, orange risers, rounded windows, a porthole, a rounded dock hatch and a slanted glass pod-bay gallery. Everything stays inside the 16 x 8 m footprint except the clamp arms (now on the corner columns), which reach round the tube (down to Y = -1032). Only the +X ladder rails rise above `SOCKET_Stack` (to Z = 1680), where the module's ladder carries on. ~117k triangles. Review renders: `Previews/06b_*`, `06c_*`. |
+| SM_CargoTube_StationModule | Stackable top, 8 m, `SOCKET_Stack` at 800, sits on the base's (or the module below's) `SOCKET_Stack`. Same capsule, frame, flanges and roof deck as the base, with a curved glass band showing loader arms, cargo canisters and a feed chute round the shaft. One port housing centred at (0, 400, 135) (moved from x -260 on 2026-11-25), `SOCKET_ConveyorIn1` (two-way in code). The unused +X housing (`SOCKET_ConveyorOut1`) was removed 2026-11-25. Column pads dip 3 cm under its origin into the cap below; corner platform railings on the top module stand 40 cm above its roof. ~99k triangles. Belt ports on both meshes are rounded housings with strip curtains and a belt lip; close-up `Previews/06e_station_port_power.png`, stack `Previews/06d_station_stack.png`. |
+| SM_CargoTube_FluidStationBase | Fluid twin of the station base (2026-11-25; in game since the same day as Build_CargoTubeFluidStation, native ACargoTubeFluidStation, see DESIGN.md "Fluid stations"). Same origin, footprint, `SOCKET_TubeAttach`, `SOCKET_Stack` and `SOCKET_PowerConnection`; the belt port is a vanilla-style pipe port, `SOCKET_Pipe0` at (0, 400, 160), and a pump skid replaces the cabinet. Place `SM_CargoTube_StationClamp` with it, as with the belt station. Preview `Previews/10_*`, `10b_*`. |
+| SM_CargoTube_FluidStationModule | Fluid twin of the module: same frame and `SOCKET_Stack`, pipe port `SOCKET_PipeIn1` centred at (0, 400, 175), glass tanks of liquid instead of cargo canisters, pumps with hose arms into the shaft. |
+| SM_CargoTube_FluidPod | Fluid twin of the pod: same envelope, origin and `SOCKET_LiftHook`; glass sight band round the liquid, pipe couplings instead of cargo hatches. Preview `Previews/11_fluid_pod.png`. |
 | SM_CargoTube_SupportBase / Pole / Cradle | Three-part support. Base at the ground (pole starts 80 cm up). Pole is a 100 cm unit: scale Z to (tube centre height - 1093.3 cm). Cradle origin = tube centre. The build thread now owns the support as the tube's start pole with height variations, so use these as the meshes for those parts or ask for a different split. |
 | SM_CargoTube_Junction | 4-way, origin at ground centre, connections at +-1600 cm on X and Y at Z 1200 (`SOCKET_Tube0..3`). No buildable yet. |
 | SM_CargoTube_Turnaround | One connection at (-1600, 0, 1200). No buildable yet. |

@@ -1,0 +1,196 @@
+#include "CargoTubeRemoteCallObject.h"
+
+#include "CargoTubeNetwork.h"
+#include "FGCharacterPlayer.h"
+#include "FGInventoryComponent.h"
+#include "FGInventoryLibrary.h"
+#include "FGPlayerController.h"
+#include "GameFramework/Pawn.h"
+#include "Net/UnrealNetwork.h"
+#include "Resources/FGItemDescriptor.h"
+
+namespace
+{
+	/** A player configuring a station must stand this close to it (the station is 16 m long). */
+	constexpr float MaxConfigureDistanceCm = 5000.f;
+}
+
+void UCargoTubeRemoteCallObject::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(UCargoTubeRemoteCallObject, mForceNetField_UCargoTubeRemoteCallObject);
+}
+
+void UCargoTubeRemoteCallObject::Server_ConfigureStation_Implementation(ACargoTubeStation* station, ECargoStationMode mode,
+	TSubclassOf<UFGItemDescriptor> item, int32 target)
+{
+	AFGPlayerController* pc = GetOwnerPlayerController();
+	const APawn* pawn = pc ? pc->GetPawn() : nullptr;
+	if (!IsValid(station) || !pawn)
+	{
+		UE_LOG(LogCargoTube, Warning, TEXT("RCO: configure request dropped (station %s, pawn %s)"),
+			IsValid(station) ? TEXT("ok") : TEXT("invalid"), pawn ? TEXT("ok") : TEXT("none"));
+		return;
+	}
+	const float dist = FVector::Dist(pawn->GetActorLocation(), station->GetActorLocation());
+	if (dist > MaxConfigureDistanceCm)
+	{
+		UE_LOG(LogCargoTube, Warning, TEXT("RCO: %s is %.0f m from %s, too far to configure it"), *pc->GetName(), dist / 100.f, *station->GetName());
+		return;
+	}
+	station->Configure(mode, item, target);
+}
+
+bool UCargoTubeRemoteCallObject::RequestConfigure(APlayerController* pc, ACargoTubeStation* station, ECargoStationMode mode,
+	TSubclassOf<UFGItemDescriptor> item, int32 target)
+{
+	if (!IsValid(station)) return false;
+	if (station->HasAuthority())
+	{
+		station->Configure(mode, item, target);
+		return true;
+	}
+	AFGPlayerController* fgpc = Cast<AFGPlayerController>(pc);
+	UCargoTubeRemoteCallObject* rco = fgpc ? fgpc->GetRemoteCallObjectOfClass<UCargoTubeRemoteCallObject>() : nullptr;
+	if (!rco)
+	{
+		UE_LOG(LogCargoTube, Error, TEXT("No CargoTube remote call object on %s; is UCargoTubeGameInstanceModule loaded on the server?"),
+			pc ? *pc->GetName() : TEXT("no player controller"));
+		return false;
+	}
+	rco->Server_ConfigureStation(station, mode, item, target);
+	return true;
+}
+
+namespace
+{
+	UCargoTubeRemoteCallObject* RcoOf(APlayerController* pc)
+	{
+		AFGPlayerController* fgpc = Cast<AFGPlayerController>(pc);
+		return fgpc ? fgpc->GetRemoteCallObjectOfClass<UCargoTubeRemoteCallObject>() : nullptr;
+	}
+
+	bool InReach(const APlayerController* pc, const ACargoTubeStation* station)
+	{
+		const APawn* pawn = pc ? pc->GetPawn() : nullptr;
+		return IsValid(station) && pawn && FVector::Dist(pawn->GetActorLocation(), station->GetActorLocation()) <= MaxConfigureDistanceCm;
+	}
+}
+
+void UCargoTubeRemoteCallObject::Server_SetStationName_Implementation(ACargoTubeStation* station, const FString& name)
+{
+	if (InReach(GetOwnerPlayerController(), station)) station->SetStationName(name);
+}
+
+void UCargoTubeRemoteCallObject::Server_LinkSupplier_Implementation(ACargoTubeStation* station, ACargoTubeStation* supplier)
+{
+	// Only the requester needs to be in reach; the supplier can be anywhere on the network.
+	if (InReach(GetOwnerPlayerController(), station)) station->SetLinkedSupplier(supplier);
+}
+
+bool UCargoTubeRemoteCallObject::RequestLinkSupplier(APlayerController* pc, ACargoTubeStation* station, ACargoTubeStation* supplier)
+{
+	if (!IsValid(station)) return false;
+	if (station->HasAuthority())
+	{
+		station->SetLinkedSupplier(supplier);
+		return true;
+	}
+	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
+	if (!rco) return false;
+	rco->Server_LinkSupplier(station, supplier);
+	return true;
+}
+
+void UCargoTubeRemoteCallObject::Server_MoveStack_Implementation(ACargoTubeStation* station, UFGInventoryComponent* from, int32 fromIndex,
+	UFGInventoryComponent* to)
+{
+	MoveStack(GetOwnerPlayerController(), station, from, fromIndex, to);
+}
+
+bool UCargoTubeRemoteCallObject::RequestSetName(APlayerController* pc, ACargoTubeStation* station, const FString& name)
+{
+	if (!IsValid(station)) return false;
+	if (station->HasAuthority())
+	{
+		station->SetStationName(name);
+		return true;
+	}
+	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
+	if (!rco) return false;
+	rco->Server_SetStationName(station, name.Left(ACargoTubeStation::NameMaxLength * 2));
+	return true;
+}
+
+bool UCargoTubeRemoteCallObject::RequestMoveStack(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from, int32 fromIndex,
+	UFGInventoryComponent* to)
+{
+	if (!IsValid(station)) return false;
+	if (station->HasAuthority()) return MoveStack(pc, station, from, fromIndex, to);
+	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
+	if (!rco) return false;
+	rco->Server_MoveStack(station, from, fromIndex, to);
+	return true;
+}
+
+bool UCargoTubeRemoteCallObject::MoveStack(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from, int32 fromIndex,
+	UFGInventoryComponent* to)
+{
+	if (!InReach(pc, station) || !IsValid(from) || !IsValid(to) || from == to) return false;
+	const AFGCharacterPlayer* character = Cast<AFGCharacterPlayer>(pc->GetPawn());
+	UFGInventoryComponent* player = character ? character->GetInventory() : nullptr;
+	UFGInventoryComponent* storage = station->GetStationInventory();
+	// Only between this station and this player's own inventory.
+	if (!player || !storage || !((from == storage && to == player) || (from == player && to == storage)))
+	{
+		UE_LOG(LogCargoTube, Warning, TEXT("%s: move refused (not between this station and the player's inventory)"), *station->GetName());
+		return false;
+	}
+	FInventoryStack stack;
+	if (!from->GetStackFromIndex(fromIndex, stack) || !stack.HasItems()) return false;
+	// Raw fluid never goes into a player's inventory (the inventory itself would take it).
+	if (to == player && UFGItemDescriptor::GetForm(stack.Item.GetItemClass()) != EResourceForm::RF_SOLID) return false;
+	// AddStack honours the target's slot filters: in Request mode the station only takes its requested item
+	// (Supply: anything). Taking out is always allowed.
+	const int32 added = to->AddStack(stack, /*allowPartialAdd*/ true);
+	if (added > 0) from->RemoveFromIndex(fromIndex, added);
+	UE_LOG(LogCargoTube, Log, TEXT("%s: moved %d of %d %s %s"), *station->GetName(), added, stack.NumItems,
+		*GetNameSafe(stack.Item.GetItemClass()), from == storage ? TEXT("to the player") : TEXT("into the station"));
+	return added > 0;
+}
+
+void UCargoTubeRemoteCallObject::Server_MoveAllOfType_Implementation(ACargoTubeStation* station, UFGInventoryComponent* from,
+	UFGInventoryComponent* to, TSubclassOf<UFGItemDescriptor> item)
+{
+	MoveAllOfType(GetOwnerPlayerController(), station, from, to, item);
+}
+
+bool UCargoTubeRemoteCallObject::RequestMoveAllOfType(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from,
+	UFGInventoryComponent* to, TSubclassOf<UFGItemDescriptor> item)
+{
+	if (!IsValid(station) || !item) return false;
+	if (station->HasAuthority()) return MoveAllOfType(pc, station, from, to, item);
+	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
+	if (!rco) return false;
+	rco->Server_MoveAllOfType(station, from, to, item);
+	return true;
+}
+
+bool UCargoTubeRemoteCallObject::MoveAllOfType(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from,
+	UFGInventoryComponent* to, TSubclassOf<UFGItemDescriptor> item)
+{
+	if (!InReach(pc, station) || !IsValid(from) || !IsValid(to) || from == to || !item) return false;
+	const AFGCharacterPlayer* character = Cast<AFGCharacterPlayer>(pc->GetPawn());
+	UFGInventoryComponent* player = character ? character->GetInventory() : nullptr;
+	UFGInventoryComponent* storage = station->GetStationInventory();
+	if (!player || !storage || !((from == storage && to == player) || (from == player && to == storage))) return false;
+	if (to == player && UFGItemDescriptor::GetForm(item) != EResourceForm::RF_SOLID) return false;   // no raw fluid for players
+	// The vanilla double-click path (Widget_UseableBase -> BP_RemoteCallObject.Server_GrabAllItemsFromInventory)
+	// ends in this native call; it honours the target's slot filters (Request: only the requested item).
+	const int32 before = to->GetNumItems(item);
+	UFGInventoryLibrary::GrabAllItemsFromInventory(from, to, item);
+	const int32 moved = to->GetNumItems(item) - before;
+	UE_LOG(LogCargoTube, Log, TEXT("%s: moved all %s, %d item(s) %s"), *station->GetName(), *GetNameSafe(item), moved,
+		from == storage ? TEXT("to the player") : TEXT("into the station"));
+	return moved > 0;
+}

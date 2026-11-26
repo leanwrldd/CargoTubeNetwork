@@ -4,13 +4,9 @@
 #include "Module/GameWorldModule.h"
 #include "CargoTubeWorldModule.generated.h"
 
-class UFGRecipe;
-class UFGSchematic;
-
 /**
- * Root world module. Unlocks the cargo tube together with the vanilla Hypertube: it finds the
- * schematic that unlocks Recipe_PipeHyper and adds the cargo tube and station recipes to the same unlock, and
- * grants the recipe directly on saves that already bought that schematic.
+ * Root world module. Registers the CargoTube Network MAM research tree (Scripts/create_research.py), which unlocks the
+ * cargo tube buildings and holds the pod and station upgrades. The tree opens once the Hypertube milestone is bought.
  */
 UCLASS()
 class CARGOTUBENETWORK_API UCargoTubeWorldModule : public UGameWorldModule
@@ -23,13 +19,6 @@ public:
 	virtual void DispatchLifecycleEvent(ELifecyclePhase phase) override;
 
 private:
-	/** Returns the schematic that unlocks the Hypertube, after adding our recipe to it. */
-	TSubclassOf<UFGSchematic> PatchHypertubeSchematic();
-
-	/** Kept referenced so the loaded classes are not garbage collected. */
-	UPROPERTY()
-	TArray<TSubclassOf<UFGRecipe>> mRecipes;
-
-	UPROPERTY()
-	TSubclassOf<UFGRecipe> mHypertubeRecipe;
+	/** Loads the research tree and its schematics into mResearchTrees / mSchematics for SML to register. */
+	void LoadResearch();
 };

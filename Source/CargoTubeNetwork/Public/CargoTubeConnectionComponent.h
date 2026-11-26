@@ -20,4 +20,7 @@ public:
 
 	/** False for anything hypertube-like that is not part of the cargo tube network. */
 	static bool IsAllowedPartner(const UFGPipeConnectionComponentBase* otherConnection);
+
+	/** True for a built cargo tube support (Build_CargoTubeSupport or a subclass). */
+	static bool IsCargoTubeSupport(const AActor* actor);
 };

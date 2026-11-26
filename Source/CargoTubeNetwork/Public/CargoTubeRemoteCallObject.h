@@ -1,0 +1,67 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "FGRemoteCallObject.h"
+#include "CargoTubeStation.h"
+#include "CargoTubeRemoteCallObject.generated.h"
+
+class APlayerController;
+class UFGItemDescriptor;
+
+/**
+ * Client -> server path for the station UI. Registered for every player by UCargoTubeGameInstanceModule
+ * (SML's RemoteCallObjects list), so each player controller owns one and can call Server functions on it.
+ */
+UCLASS()
+class CARGOTUBENETWORK_API UCargoTubeRemoteCallObject : public UFGRemoteCallObject
+{
+	GENERATED_BODY()
+
+public:
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	UFUNCTION(Server, Reliable)
+	void Server_ConfigureStation(ACargoTubeStation* station, ECargoStationMode mode, TSubclassOf<UFGItemDescriptor> item, int32 target);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetStationName(ACargoTubeStation* station, const FString& name);
+
+	/** Links a request station to one supply station (null = automatic). */
+	UFUNCTION(Server, Reliable)
+	void Server_LinkSupplier(ACargoTubeStation* station, ACargoTubeStation* supplier);
+
+	/** Same routing as RequestConfigure. */
+	static bool RequestLinkSupplier(APlayerController* pc, ACargoTubeStation* station, ACargoTubeStation* supplier);
+
+	/** Moves as much as fits of one stack between a station and the player's own inventory (either way). */
+	UFUNCTION(Server, Reliable)
+	void Server_MoveStack(ACargoTubeStation* station, UFGInventoryComponent* from, int32 fromIndex, UFGInventoryComponent* to);
+
+	/** Moves every stack of `item` between the station and the player's inventory (vanilla double-click). */
+	UFUNCTION(Server, Reliable)
+	void Server_MoveAllOfType(ACargoTubeStation* station, UFGInventoryComponent* from, UFGInventoryComponent* to, TSubclassOf<UFGItemDescriptor> item);
+
+	static bool RequestMoveAllOfType(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from, UFGInventoryComponent* to,
+		TSubclassOf<UFGItemDescriptor> item);
+	static bool MoveAllOfType(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from, UFGInventoryComponent* to,
+		TSubclassOf<UFGItemDescriptor> item);
+
+	/** Same routing as RequestConfigure: direct with authority, else through the player's RCO. */
+	static bool RequestSetName(APlayerController* pc, ACargoTubeStation* station, const FString& name);
+	static bool RequestMoveStack(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from, int32 fromIndex, UFGInventoryComponent* to);
+
+	/** Server side of a move: checks it is station <-> this player's inventory, then moves what the target accepts. */
+	static bool MoveStack(APlayerController* pc, ACargoTubeStation* station, UFGInventoryComponent* from, int32 fromIndex, UFGInventoryComponent* to);
+
+	/**
+	 * Configures a station from any machine: directly when this machine has authority (single player, host),
+	 * through the player's RCO otherwise. Returns false if the request could not be sent.
+	 */
+	static bool RequestConfigure(APlayerController* pc, ACargoTubeStation* station, ECargoStationMode mode,
+		TSubclassOf<UFGItemDescriptor> item, int32 target);
+
+private:
+	/** An RCO needs at least one replicated property, or it never replicates to its owning client. */
+	UPROPERTY(Replicated)
+	bool mForceNetField_UCargoTubeRemoteCallObject = false;
+};

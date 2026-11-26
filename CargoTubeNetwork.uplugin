@@ -1,9 +1,9 @@
 {
 	"FileVersion": 3,
-	"Version": 0,
-	"VersionName": "0.1.0",
+	"Version": 2,
+	"VersionName": "0.2.0",
 	"FriendlyName": "CargoTube Network",
-	"Description": "Dual-lane cargo tubes with junctions, stackable station modules and self-propelled pods. Work in progress.",
+	"Description": "Dual-lane cargo tubes with junctions, stackable station modules and self-propelled pods. Beta: multiplayer and dedicated servers untested.",
 	"Category": "Modding",
 	"CreatedBy": "leanwrldd",
 	"CreatedByURL": "",
@@ -11,8 +11,8 @@
 	"MarketplaceURL": "",
 	"SupportURL": "",
 	"CanContainContent": true,
-	"IsBetaVersion": false,
-	"IsExperimentalVersion": true,
+	"IsBetaVersion": true,
+	"IsExperimentalVersion": false,
 	"Installed": false,
 	"BuiltInInitialFeatureState": "Active",
 	"Modules": [
@@ -27,8 +27,12 @@
 			"Name": "SML",
 			"Enabled": true,
 			"SemVersion": "^3.12.0"
+		},
+		{
+			"Name": "AbstractInstance",
+			"Enabled": true
 		}
 	],
-	"SemVersion": "0.1.0",
+	"SemVersion": "0.2.0",
 	"GameVersion": ">=491125"
 }
