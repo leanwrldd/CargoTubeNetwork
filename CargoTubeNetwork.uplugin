@@ -1,6 +1,6 @@
 {
 	"FileVersion": 3,
-	"Version": 2,
+	"Version": 0,
 	"VersionName": "0.2.0",
 	"FriendlyName": "CargoTube Network",
 	"Description": "Dual-lane cargo tubes with junctions, stackable station modules and self-propelled pods. Beta: multiplayer and dedicated servers untested.",
