@@ -50,6 +50,9 @@ public:
 	 */
 	AFGBuildable* GetBelow() const { return mBelow; }
 	void SetBelow(AFGBuildable* attachedTo, bool hangsBelow = false) { mBelow = attachedTo; mHangsBelow = hangsBelow; }
+	/** A newly built module takes its station's colour (swatch, paint, material) instead of the player's current
+	 *  swatch. Fresh builds only: never on load, so a module repainted later keeps its own colour. */
+	void InheritStationColour();
 	/** True for a module under the station (it hangs under mBelow), false for one on top. */
 	bool HangsBelow() const { return mHangsBelow; }
 

@@ -5,6 +5,15 @@
 #include "CargoTubeStationModule.h"
 #include "FGConstructDisqualifier.h"
 
+#define LOCTEXT_NAMESPACE "CargoTubeNetwork"
+
+UCargoTubeCDNoHangOnLegs::UCargoTubeCDNoHangOnLegs()
+{
+	mDisqfualifyingText = LOCTEXT("NoHangOnLegs", "Cannot hang modules under a station on legs!");
+}
+
+#undef LOCTEXT_NAMESPACE
+
 bool ACargoTubeStationModuleHologram::IsValidHitResult(const FHitResult& hitResult) const
 {
 	const AActor* hit = hitResult.GetActor();
@@ -49,7 +58,16 @@ bool ACargoTubeStationModuleHologram::TrySnapToActor(const FHitResult& hitResult
 void ACargoTubeStationModuleHologram::CheckValidPlacement()
 {
 	Super::CheckValidPlacement();
-	if (!mSnappedBelow.IsValid()) AddConstructDisqualifier(UFGCDMustSnap::StaticClass());
+	AFGBuildable* below = mSnappedBelow.Get();
+	if (!below)
+	{
+		AddConstructDisqualifier(UFGCDMustSnap::StaticClass());
+		return;
+	}
+	if (!mSnappedHanging) return;   // stacking on top is fine on any station
+	const ACargoTubeStationModule* module = Cast<ACargoTubeStationModule>(below);
+	const ACargoTubeStation* station = module ? module->GetStation() : Cast<ACargoTubeStation>(below);
+	if (station && station->IsFreeStanding()) AddConstructDisqualifier(UCargoTubeCDNoHangOnLegs::StaticClass());
 }
 
 void ACargoTubeStationModuleHologram::CheckValidFloor()
@@ -77,5 +95,10 @@ void ACargoTubeStationModuleHologram::ConfigureActor(AFGBuildable* inBuildable) 
 	Super::ConfigureActor(inBuildable);
 	// Runs before the module's BeginPlay, which registers it with the station. If the snap is not known here (the
 	// server's copy of the hologram), the module finds what it stands on by position instead.
-	if (ACargoTubeStationModule* module = Cast<ACargoTubeStationModule>(inBuildable)) module->SetBelow(mSnappedBelow.Get(), mSnappedHanging);
+	if (ACargoTubeStationModule* module = Cast<ACargoTubeStationModule>(inBuildable))
+	{
+		module->SetBelow(mSnappedBelow.Get(), mSnappedHanging);
+		// After Super, which gave it the player's current swatch: the station's colour wins.
+		module->InheritStationColour();
+	}
 }

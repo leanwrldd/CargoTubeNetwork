@@ -272,6 +272,7 @@ void ACargoPod::SetState(ECargoPodState state)
 	const ECargoPodState previous = mState;
 	mState = state;
 	mTimer = 0.f;
+	if (state != ECargoPodState::Loading) mLoadedAtSupplier = false;   // left the supplier's dock, rested or aborted
 	if (previous != state) PlayStateSound(previous, state);
 }
 
@@ -399,8 +400,21 @@ void ACargoPod::Tick(float dt)
 		break;
 
 	case ECargoPodState::Loading:
-		// Instant (user decision 2026-11-23): the transfer time is a rest at home instead, see Unloading. A supplier
-		// without power holds the pod in its dock until power returns (a dismantled one falls through to load nothing).
+		// Loaded already: rest in the supplier's dock (user decision 2026-11-28: a rest at every stop), then head home.
+		// A supplier dismantled meanwhile cuts the rest short.
+		if (mLoadedAtSupplier)
+		{
+			mCooldownLeft = FMath::Max(0.f, mCooldownLeft - dt);
+			if (mCooldownLeft <= 0.f || !mSupplier.IsValid())
+			{
+				mCooldownLeft = 0.f;
+				mLoadedAtSupplier = false;
+				HeadHome();
+			}
+			break;
+		}
+		// Instant (user decision 2026-11-23), followed by a rest in the dock. A supplier without power holds the pod
+		// in its dock until power returns (a dismantled one falls through to load nothing).
 		if (ACargoTubeStation* supplier = mSupplier.Get(); !supplier || supplier->RequestTransferPower())
 		{
 			// The supplier may have been dismantled while we sat in it: then nothing is loaded.
@@ -420,7 +434,9 @@ void ACargoPod::Tick(float dt)
 					supplier->RecordSentToPod(take);
 				}
 			}
-			HeadHome();
+			mCooldownLeft = supplier ? FCargoTubeSettings::Get(this).PodTransferSeconds : 0.f;
+			if (mCooldownLeft > 0.f) mLoadedAtSupplier = true;
+			else HeadHome();
 		}
 		break;
 

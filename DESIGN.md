@@ -239,6 +239,31 @@ same crash; its partner whitelist stays, as it is still correct.
   flat start: ribs every metre, stringers, conduits, rods) with a dark gasket where they leave the housing. Fixed with
   it: the orange band under the glass was a capped loft, which sealed the bottom hole visually.
 
+## Free-standing stations (2026-11-28; not tested in game yet)
+
+User ask: build stations on their own, then connect tubes. Spec: `docs/superpowers/specs/2026-11-28-freestanding-station-design.md`.
+- The station hologram no longer requires a tube. Aimed at a tube it clamps on as before, one click (straight and slope
+  checks). Aimed anywhere else it is free-standing, in two build steps like a belt's height (user decision 2026-11-29):
+  the first click places it on the ground (vanilla floor check); then the spot and facing freeze and aiming up or down
+  raises it (`UpdateLiftFromAim`: the aim ray's closest point to the vertical line through the spot), in 1 m steps
+  (`StationLiftStepCm`) up to `StationMaxLiftCm` = 20 m; the second click builds. A 4 m lift puts the tube centre line
+  at the lowest support's 12 m. Raised at least one step, it stands on legs and skips vanilla's floor check.
+  (2026-11-28 it was always lifted 4 m; replaced by the height step.)
+- `ACargoTubeStation::mFreeStanding` (SaveGame, replicated), set by the hologram in `ConfigureActor`. False for every
+  station saved before this, which were all clamped. It stays true after a tube links.
+- Tubes afterwards: unchanged. The tube hologram snaps to the station's `TubeSnapPoint0/1` (offered while the station
+  has no tube) and `ResolveTube` links it within 5 s.
+- Legs: our own (2026-11-28). Vanilla `UFGFactoryLegsComponent` was tried first and drew nothing on this class (the
+  component was there, no leg instances), so it was removed again. `ACargoTubeStation::MakeLegs` adds four runtime
+  `UStaticMeshComponent`s with vanilla's `FactoryLeg` mesh, one per footprint corner (`StationLegInsetCm` in);
+  `TraceLegs` line-traces each straight down (visibility channel, up to `StationLegMaxLengthCm` = max lift + 16 m);
+  `PoseLegs` scales the mesh from its own bounds to `StationLegWidthCm` across and the traced length. Lengths are traced
+  in the hologram's `ConfigureActor` and saved/replicated in `mLegLengths`. No collision on the legs. The hologram
+  shows the same legs (borrowing its own material) and, raised, refuses to build if a leg finds no ground; it drops
+  vanilla's "surface too uneven" (`UFGCDInvalidFloor`) only then. A station built on the ground has no legs.
+- Modules: stacking on top works on any station; hanging under a free-standing station is refused
+  (`UCargoTubeCDNoHangOnLegs`).
+
 ## Station modes (user decisions 2026-11-20)
 
 - **Supply** takes no item: its port is an input and it accepts anything the belt brings (no slot filter),
@@ -355,6 +380,10 @@ due back first; throughput = one pod's measured rate x pods.
   Because the newest pod always lands next to the dock, a rested pod further out may leave past resting ones
   (`ACargoTubeStation::CanLeaveBayColumn`); it rides straight through them, they stay in their bays. Not saved:
   pods respawn rested.
+- **A rest at every stop (user decision 2026-11-28).** The pod also rests after loading, in the supplier's dock
+  (still in the Loading state, `mLoadedAtSupplier`), so it holds that dock for the rest. Default 30 s (was 3 s),
+  under the new setting key `RestSeconds` so configs saved with the old 3 s default pick it up. MAM research line
+  Rest Time divides it: 30 -> 20 / 10 / 5 s (`ResearchRestDivisor`). Trip estimates count two rests.
 - **Motion** (`CargoTubeConstants.h`): max 8333 cm/s (300 km/h), accel 950 cm/s^2 (0 to 300 km/h in about
   8.8 s), braking 1300 cm/s^2. It brakes to stop exactly at the route end (v^2 = 2 a d over all remaining legs),
   creeping at 100 cm/s for the last bit. Bends: radius from three route points 3 m apart at 0 / 5 / 15 / 30 / 60 /
@@ -432,7 +461,7 @@ Press E on a station: `UCargoTubeStationWidget` (Source/.../CargoTubeStationWidg
 - **Throughput and trip times** (left column + `/ct info`, tested in game, single player, 0.2.0). Every 5 s a Request station picks the
   supplier its pod would use (nearest Supply holding the item, else the nearest Supply) and, when that route changes,
   simulates the round trip once with the pod's own motion model (`ACargoPod::EstimateTravelSeconds`: acceleration,
-  braking to stop, bend limits, 0.1 s steps; no other pods) plus 4 dock moves and one rest (transfers are instant since 2026-11-23). Shown: stock/target,
+  braking to stop, bend limits, 0.1 s steps; no other pods) plus 4 dock moves and two rests (transfers are instant since 2026-11-23, a rest at each end since 2026-11-28). Shown: stock/target,
   pod state with speed, "Trip m:ss" (pod home) or "Back in m:ss" (pod out, from the trip start), and items/min:
   measured over the last 5 completed trips (items delivered / trip time) once there is one, else "~X/min est."
   (one pod load = stack size x PodCapacityStacks per round trip). Supply stations show items/min sent to pods over

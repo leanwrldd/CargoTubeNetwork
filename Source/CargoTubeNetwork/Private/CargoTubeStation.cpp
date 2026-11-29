@@ -112,6 +112,8 @@ void ACargoTubeStation::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACargoTubeStation, mMode);
+	DOREPLIFETIME(ACargoTubeStation, mFreeStanding);
+	DOREPLIFETIME(ACargoTubeStation, mLegLengths);
 	DOREPLIFETIME(ACargoTubeStation, mItem);
 	DOREPLIFETIME(ACargoTubeStation, mTarget);
 	DOREPLIFETIME(ACargoTubeStation, mReplicatedLinked);
@@ -137,6 +139,12 @@ void ACargoTubeStation::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 void ACargoTubeStation::BeginPlay()
 {
 	Super::BeginPlay();
+	// Free-standing legs. Clamped stations (and every station saved before 2026-11-28) have no lengths: no legs.
+	if (mFreeStanding && mLegLengths.Num() == CargoTube::StationLegCount)
+	{
+		for (UStaticMeshComponent* leg : MakeLegs(this)) mLegMeshes.Add(leg);
+		OnRep_LegLengths();
+	}
 
 	// Request: only the requested item may enter. One inventory-wide filter, not per-slot filters: the inventory
 	// UI draws a per-slot filter as a ghost icon in every empty slot.
@@ -262,6 +270,7 @@ void ACargoTubeStation::Tick(float dt)
 		mNextResolveTime = FPlatformTime::Seconds() + 5.0;
 	}
 
+	SyncTubePower();
 	UpdatePods();
 	if (FPlatformTime::Seconds() >= mNextEstimateAt)
 	{
@@ -559,7 +568,7 @@ void ACargoTubeStation::UpdateTripEstimate()
 	const float travel = there + ACargoPod::EstimateTravelSeconds(this, back);
 	mEstSupplier = best;
 	mEstRouteLengthCm = bestLength;
-	mEstRoundTripSeconds = travel + 4.f * settings.PodDockSeconds + settings.PodTransferSeconds;   // instant transfers, one rest
+	mEstRoundTripSeconds = travel + 4.f * settings.PodDockSeconds + 2.f * settings.PodTransferSeconds;   // instant transfers, a rest at each end
 	mEstOneWaySeconds = there + 2.f * settings.PodDockSeconds;   // undock here, ride, dock at the supplier
 	UE_LOG(LogCargoTube, Log, TEXT("%s: trip estimate to %s, %.0f m each way: %.0f s round trip (%.0f s riding)"), *GetName(),
 		*best->GetName(), bestLength / 100.f, mEstRoundTripSeconds, travel);
@@ -610,6 +619,20 @@ bool ACargoTubeStation::HasStationPower() const
 	if (const AFGGameState* gameState = GetWorld() ? GetWorld()->GetGameState<AFGGameState>() : nullptr; gameState && gameState->GetCheatNoPower())
 		return true;
 	return IsValid(mPowerInfo) && mPowerInfo->HasPower();
+}
+
+void ACargoTubeStation::SyncTubePower()
+{
+	if (!IsValid(mPowerConnection)) return;
+	UFGPowerConnectionComponent* rail = mTube.IsValid() ? mTube->GetThirdRail() : nullptr;
+	if (mPoweredRail.Get() != rail)
+	{
+		if (UFGPowerConnectionComponent* old = mPoweredRail.Get(); IsValid(old)) mPowerConnection->RemoveHiddenConnection(old);
+		mPoweredRail = rail;
+		UE_LOG(LogCargoTube, Log, TEXT("%s: power linked to %s's third rail"), *GetName(), rail ? *mTube->GetName() : TEXT("no tube"));
+	}
+	// Checked every second, not just on change: a hidden connection does not survive a save.
+	if (IsValid(rail) && !mPowerConnection->HasHiddenConnection(rail)) mPowerConnection->AddHiddenConnection(rail);
 }
 
 float ACargoTubeStation::GetCurrentPowerDrawMW() const
@@ -763,6 +786,10 @@ void ACargoTubeStation::Factory_Tick(float dt)
 void ACargoTubeStation::PullFromInputs(int32 maxGrabs)
 {
 	// Supply takes whatever arrives. Peek first so an item that no longer fits stays on the belt.
+	// Server only: Factory_Tick also runs on clients, where the connected belt has no real item
+	// state and Factory_PeekOutput dereferences null (crash 0x258 in multiplayer). The inventory
+	// replicates from the server, so clients have nothing to pull.
+	if (!HasAuthority()) return;
 	if (mMode != ECargoStationMode::Supply || !IsValid(mInventory)) return;
 	auto pull = [this, maxGrabs](const TWeakObjectPtr<UFGFactoryConnectionComponent>& weak)
 	{
@@ -982,6 +1009,100 @@ void ACargoTubeStation::OnRep_ClampPitch()
 	PoseClamp(this, mClampPitch);
 }
 
+void ACargoTubeStation::OnRep_LegLengths()
+{
+	// Replicated before BeginPlay on a fresh client actor: BeginPlay makes and poses the legs then.
+	if (!HasActorBegunPlay()) return;
+	if (mLegMeshes.IsEmpty() && mFreeStanding && mLegLengths.Num() == CargoTube::StationLegCount)
+		for (UStaticMeshComponent* leg : MakeLegs(this)) mLegMeshes.Add(leg);
+	TArray<UStaticMeshComponent*> legs;
+	for (UStaticMeshComponent* leg : mLegMeshes) legs.Add(leg);
+	PoseLegs(legs, mLegLengths);
+}
+
+namespace
+{
+	const TCHAR* const LegMeshPath = TEXT("/Game/FactoryGame/Buildable/-Shared/SharedParts/Mesh/FactoryLeg.FactoryLeg");
+
+	/** Leg tops, in the station's frame: footprint corners at its base, StationLegInsetCm in. */
+	FVector LegTopLocal(int32 i)
+	{
+		const float hx = ACargoTubeStation::Footprint().X * 0.5f - CargoTube::StationLegInsetCm;
+		const float hy = ACargoTubeStation::Footprint().Y * 0.5f - CargoTube::StationLegInsetCm;
+		static const FVector2D signs[] = { { 1.f, 1.f }, { -1.f, 1.f }, { -1.f, -1.f }, { 1.f, -1.f } };
+		return FVector(signs[i].X * hx, signs[i].Y * hy, 0.f);
+	}
+}
+
+bool ACargoTubeStation::TraceLegs(const UWorld* world, const FTransform& stationTransform, const TArray<const AActor*>& ignore, TArray<float>& outLengths)
+{
+	outLengths.Reset();
+	if (!world) return false;
+	FCollisionQueryParams params(SCENE_QUERY_STAT(CargoTubeStationLegs), /*complex*/ false);
+	for (const AActor* actor : ignore) if (actor) params.AddIgnoredActor(actor);
+	bool all = true;
+	for (int32 i = 0; i < CargoTube::StationLegCount; ++i)
+	{
+		const FVector top = stationTransform.TransformPosition(LegTopLocal(i));
+		const FVector bottom = top - FVector(0.f, 0.f, CargoTube::StationLegMaxLengthCm);
+		FHitResult hit;
+		if (world->LineTraceSingleByChannel(hit, top, bottom, ECC_Visibility, params))
+			outLengths.Add(FMath::Max(0.f, static_cast<float>(top.Z - hit.ImpactPoint.Z)));
+		else
+		{
+			outLengths.Add(CargoTube::StationLegMaxLengthCm);
+			all = false;
+		}
+	}
+	return all;
+}
+
+TArray<UStaticMeshComponent*> ACargoTubeStation::MakeLegs(AActor* owner)
+{
+	TArray<UStaticMeshComponent*> legs;
+	if (!owner || !owner->GetRootComponent()) return legs;
+	UStaticMesh* mesh = LoadObject<UStaticMesh>(nullptr, LegMeshPath);
+	if (!mesh) UE_LOG(LogCargoTube, Warning, TEXT("Leg mesh %s not found; free-standing stations show no legs"), LegMeshPath);
+	for (int32 i = 0; i < CargoTube::StationLegCount; ++i)
+	{
+		UStaticMeshComponent* leg = NewObject<UStaticMeshComponent>(owner, NAME_None, RF_Transient);
+		leg->SetMobility(EComponentMobility::Movable);
+		leg->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		leg->SetStaticMesh(mesh);
+		leg->SetupAttachment(owner->GetRootComponent());
+		leg->SetVisibility(false);
+		leg->RegisterComponent();
+		legs.Add(leg);
+	}
+	return legs;
+}
+
+void ACargoTubeStation::PoseLegs(const TArray<UStaticMeshComponent*>& legs, const TArray<float>& lengths)
+{
+	const bool show = legs.Num() == CargoTube::StationLegCount && lengths.Num() == CargoTube::StationLegCount;
+	for (int32 i = 0; i < legs.Num(); ++i)
+	{
+		UStaticMeshComponent* leg = legs[i];
+		if (!IsValid(leg)) continue;
+		const UStaticMesh* mesh = leg->GetStaticMesh();
+		if (!show || !mesh || lengths[i] < 1.f)
+		{
+			leg->SetVisibility(false);
+			continue;
+		}
+		// Scale from the mesh's own bounds, so any pivot and size works: the top of the mesh meets the station's base,
+		// the bottom the ground.
+		const FBox box = mesh->GetBoundingBox();
+		const FVector size = box.GetSize();
+		const double across = FMath::Max(1.0, FMath::Max(size.X, size.Y));
+		const FVector scale(CargoTube::StationLegWidthCm / across, CargoTube::StationLegWidthCm / across, lengths[i] / FMath::Max(1.0, size.Z));
+		const FVector centreXY(box.GetCenter().X * scale.X, box.GetCenter().Y * scale.Y, 0.0);
+		leg->SetRelativeScale3D(scale);
+		leg->SetRelativeLocationAndRotation(LegTopLocal(i) - centreXY - FVector(0.0, 0.0, box.Max.Z * scale.Z), FRotator::ZeroRotator);
+		leg->SetVisibility(true);
+	}
+}
+
 void ACargoTubeStation::ApplyPortDirections()
 {
 	// FCD_ANY alone does not stop snapping: in game the belt hologram still picked the hidden component at the
@@ -1149,7 +1270,17 @@ ACargoTubeStation* ACargoTubeStation::ChooseSupplier(bool mustHoldItem, TArray<F
 	return best;
 }
 
+int32 ACargoTubeStation::GetCapacityFor(TSubclassOf<UFGItemDescriptor> item) const
+{
+	return item ? GetInventorySlots() * FMath::Max(1, UFGItemDescriptor::GetStackSize(item)) : 0;
+}
+
+int32 ACargoTubeStation::GetTarget() const
+{
+	return IsTargetFull() ? GetCapacityFor(mItem) : mTarget;
+}
+
 int32 ACargoTubeStation::GetShortage() const
 {
-	return mMode == ECargoStationMode::Request && mItem ? FMath::Max(0, mTarget - GetStock()) : 0;
+	return mMode == ECargoStationMode::Request && mItem ? FMath::Max(0, GetTarget() - GetStock()) : 0;
 }

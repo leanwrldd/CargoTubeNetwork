@@ -168,7 +168,15 @@ public:
 
 	ECargoStationMode GetMode() const { return mMode; }
 	TSubclassOf<UFGItemDescriptor> GetItem() const { return mItem; }
-	int32 GetTarget() const { return mTarget; }
+	/** Request target in effect: the station's capacity for its item while the target is Full. */
+	int32 GetTarget() const;
+	/** The target as set, FullTarget included: what to pass back to Configure to keep the setting. */
+	int32 GetTargetSetting() const { return mTarget; }
+	/** "Keep it full": a request target that follows the station's capacity (modules added or removed included). */
+	static constexpr int32 FullTarget = TNumericLimits<int32>::Max();
+	bool IsTargetFull() const { return mTarget == FullTarget; }
+	/** What the station holds of `item` at most: every slot one stack. */
+	int32 GetCapacityFor(TSubclassOf<UFGItemDescriptor> item) const;
 	ACargoTubeBuildable* GetTube() const { return mTube.Get(); }
 	float GetTubeDistance() const { return mTubeDistance; }
 	/** The pod worth showing: the first one that is busy, else the first one. Null without pods. Server only. */
@@ -256,6 +264,20 @@ public:
 	 */
 	static void PoseClamp(AActor* owner, float pitchDeg);
 
+	/**
+	 * Free-standing legs (user decision 2026-11-28; vanilla UFGFactoryLegsComponent drew nothing on this class).
+	 * TraceLegs: from each leg's top (a footprint corner at the station's base) straight down to the first blocking
+	 * surface, ignoring `ignore`. Returns false if any leg finds nothing within StationLegMaxLengthCm.
+	 * MakeLegs: the leg mesh components on `owner` (station or hologram), created at runtime, hidden.
+	 * PoseLegs: stretches them to `lengths` (vanilla FactoryLeg mesh, scaled from its own bounds); hides all if
+	 * `lengths` is not one per leg.
+	 */
+	static bool TraceLegs(const UWorld* world, const FTransform& stationTransform, const TArray<const AActor*>& ignore, TArray<float>& outLengths);
+	static TArray<UStaticMeshComponent*> MakeLegs(AActor* owner);
+	static void PoseLegs(const TArray<UStaticMeshComponent*>& legs, const TArray<float>& lengths);
+	/** Server, before BeginPlay (hologram ConfigureActor): the traced leg lengths of a new free-standing station. */
+	void SetLegLengths(const TArray<float>& lengths) { mLegLengths = lengths; }
+
 	/** Lateral distance from the tube's centre line to the station's origin. */
 	static float SideOffsetCm();
 
@@ -271,6 +293,13 @@ public:
 		mMode = mode;
 		if (mode != ECargoStationMode::Off) mLastActiveMode = mode;
 	}
+
+	/**
+	 * Built on its own on legs, not clamped onto a tube (hologram, before BeginPlay). Stays true once a tube links.
+	 * False for every station saved before free-standing stations existed: those were all clamped.
+	 */
+	bool IsFreeStanding() const { return mFreeStanding; }
+	void SetFreeStanding(bool freeStanding) { mFreeStanding = freeStanding; }
 
 	/** Inventory slots right now (mod settings: Inventory Slots + Inventory Slots per Module x modules, plus any extra slots still holding items). */
 	int32 GetInventorySlots() const;
@@ -309,6 +338,9 @@ private:
 
 	UFUNCTION()
 	void OnRep_ClampPitch();
+
+	UFUNCTION()
+	void OnRep_LegLengths();
 
 	/**
 	 * Hides the port component the mode does not use from belt snapping (all machines): an unconnected unused
@@ -462,6 +494,10 @@ private:
 	/** Server: sets the power draw from the settings and whether a pod is transferring. */
 	void UpdatePowerDraw();
 
+	/** Server: keeps the station's power connection hidden-linked to its tube's third rail (and only that one). */
+	void SyncTubePower();
+	TWeakObjectPtr<class UFGPowerConnectionComponent> mPoweredRail;
+
 	/** Server: sizes the inventory to the setting without dropping items (occupied extra slots stay). */
 	void ApplyInventorySize();
 
@@ -488,4 +524,16 @@ private:
 	UPROPERTY(SaveGame, ReplicatedUsing = OnRep_ClampPitch)
 	float mClampPitch = 0.f;
 	double mNextResolveTime = 0.0;
+
+	/** See IsFreeStanding. */
+	UPROPERTY(SaveGame, Replicated)
+	bool mFreeStanding = false;
+
+	/** Free-standing: each leg's length (TraceLegs, at build time). Empty on clamped stations. */
+	UPROPERTY(SaveGame, ReplicatedUsing = OnRep_LegLengths)
+	TArray<float> mLegLengths;
+
+	/** Runtime leg meshes (MakeLegs), posed from mLegLengths. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> mLegMeshes;
 };

@@ -88,8 +88,19 @@ void ACargoTubeStationModule::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 void ACargoTubeStationModule::BeginPlay()
 {
 	Super::BeginPlay();
-	if (HasAuthority() && !IsValid(mBelow)) ResolveBelowByLocation();
+	// mBelow is saved, so arriving here without it means a fresh build whose hologram did not know the snap.
+	if (HasAuthority() && !IsValid(mBelow))
+	{
+		ResolveBelowByLocation();
+		InheritStationColour();
+	}
 	Register();
+}
+
+void ACargoTubeStationModule::InheritStationColour()
+{
+	if (const ACargoTubeStation* station = GetStation())
+		SetCustomizationData_Native(station->GetCustomizationData_Native());
 }
 
 void ACargoTubeStationModule::Tick(float dt)

@@ -905,7 +905,7 @@ hx, hy, hz = STATION_FOOTPRINT[0] / 2 - 5, STATION_FOOTPRINT[1] / 2 - 5, STATION
 clearance.import_text(f"(Type=CT_Default,ClearanceBox=(Min=(X={-hx},Y={-hy},Z=0),Max=(X={hx},Y={hy},Z={hz}),IsValid=True))")
 set_props(cdo(station_bp), {
     "m_display_name": unreal.Text("Cargo Tube Station"),
-    "m_description": unreal.Text("Snaps to the side of a cargo tube. One conveyor port: an input in Supply mode, an output in Request mode.\n"
+    "m_description": unreal.Text("Snaps to the side of a cargo tube, or stands on its own on legs for a tube to be run past it later. One conveyor port: an input in Supply mode, an output in Request mode.\n"
                                  "Supply: offers whatever it holds. Request: its pod fetches the chosen item from the nearest Supply "
                                  "station that has it.\nPress E to configure."),
     "m_pod_class": pod_bp.generated_class(),
@@ -1378,7 +1378,7 @@ def make_desc_and_recipe(base, bp, display, text, icon_base, priority, cost):
     return desc, recipe
 
 
-FLUID_STATION_TEXT = ("Snaps to the side of a cargo tube, like the Cargo Tube Station, but for liquids and gases. One pipe port: "
+FLUID_STATION_TEXT = ("Snaps to the side of a cargo tube, or stands on its own on legs, like the Cargo Tube Station, but for liquids and gases. One pipe port: "
                       "it pulls fluid in while in Supply mode and pumps it out in Request mode.\n"
                       "Supply: offers whatever fluid it holds. Request: its fluid pod fetches the chosen fluid from the nearest "
                       "Fluid Tube Station in Supply mode that has it.\nPress E to configure.")

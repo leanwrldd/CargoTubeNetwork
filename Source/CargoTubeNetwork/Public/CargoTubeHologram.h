@@ -1,8 +1,19 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "FGConstructDisqualifier.h"
 #include "Hologram/FGPipelineHologram.h"
 #include "CargoTubeHologram.generated.h"
+
+/** A tube end is higher above the ground than the tallest support, so the support would not reach it. */
+UCLASS()
+class CARGOTUBENETWORK_API UCargoTubeCDSupportTooShort : public UFGConstructDisqualifier
+{
+	GENERATED_BODY()
+
+public:
+	UCargoTubeCDSupportTooShort();
+};
 
 /**
  * Places cargo tubes with the vanilla pipe/hypertube routing and build modes, scaled up:
@@ -29,10 +40,20 @@ public:
 	 */
 	virtual bool TrySnapToActor(const FHitResult& hitResult) override;
 
+	/**
+	 * Forces mDefaultPipelineSupportRecipe to Recipe_CargoTubeSupport before vanilla spawns the start/end pole
+	 * children. Seen in game 2026-11-28 (0.2.0): the children came up as the vanilla Holo_PipelineSupport
+	 * (hypertube pole, hidden inside the 16 m tube) although the Holo_CargoTube asset points at our recipe.
+	 */
+	virtual void SpawnChildren(AActor* hologramOwner, FVector spawnLocation, APawn* hologramInstigator) override;
+
 	/** Also ignores the stations along this tube, which hug it. */
 	virtual void GetIgnoredClearanceActors(TSet<AActor*>& ignoredActors) const override;
 
 protected:
+	/** Refuses a tube end its support pole cannot reach (the drop is taller than the tallest support). */
+	virtual void CheckValidPlacement() override;
+
 	/** Clears a snapped tube end's link to its support's snap-only connection so the new tube can link to it. */
 	virtual void ConfigureComponents(class AFGBuildable* inBuildable) const override;
 
@@ -84,6 +105,8 @@ private:
 
 	/** Rate-limited LogCargoTube line for the snap path. */
 	void LogSnap(const FString& text);
+
+	double mLastSupportShortLogTime = -1.0;
 
 	TArray<FSplinePointData> mLastValidSplineData;
 	double mLastRejectLogTime = -1.0;

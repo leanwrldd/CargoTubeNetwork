@@ -1,10 +1,21 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "FGConstructDisqualifier.h"
 #include "Hologram/FGBuildableHologram.h"
 #include "CargoTubeStationModuleHologram.generated.h"
 
 class AFGBuildable;
+
+/** Modules cannot hang under a free-standing station: its legs are there (user decision 2026-11-28). */
+UCLASS()
+class CARGOTUBENETWORK_API UCargoTubeCDNoHangOnLegs : public UFGConstructDisqualifier
+{
+	GENERATED_BODY()
+
+public:
+	UCargoTubeCDNoHangOnLegs();
+};
 
 /**
  * Station module hologram: aim at a Cargo Tube Station, or any module on one, and it snaps onto the top of that stack,

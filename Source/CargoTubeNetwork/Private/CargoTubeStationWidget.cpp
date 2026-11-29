@@ -351,7 +351,7 @@ namespace
 		{
 		case ECargoPodState::IdleAtHome: return LOCTEXT("PodIdle", "Docked here, idle");
 		case ECargoPodState::ToSupplier: return FText::Format(LOCTEXT("PodToSupplier", "To a supply station, {0}"), speed);
-		case ECargoPodState::Loading: return LOCTEXT("PodLoading", "At a supply station, waiting for its power");
+		case ECargoPodState::Loading: return LOCTEXT("PodLoading", "At a supply station: loading (waits for its power), then resting in the dock");
 		case ECargoPodState::ToHome: return FText::Format(LOCTEXT("PodToHome", "Returning, {2}: {0} {1}"), cargo, itemName, speed);
 		case ECargoPodState::Unloading: return LOCTEXT("PodUnloading", "Docked here, waiting for power to unload");
 		case ECargoPodState::Docking: return LOCTEXT("PodDocking", "Docking");
@@ -745,6 +745,7 @@ void UCargoTubeStationWidget::ApplyPanelLayout(bool tall)
 	move(mInventoryLabel, 338.f, top + 8.f);
 	move(mInventoryPanel, 336.f, top + 30.f, 292.f, h - 40.f);
 	move(mFluidModulePanel, 336.f, top + 30.f, 292.f, h - 40.f);
+	FitFluidOrb(FVector2D(292.f, h - 40.f));
 	move(mSearchField, 656.f, top + 4.f, 312.f, 26.f);   // the list panel's width less a 4 px inset each side
 	move(mServedLabel, 666.f, top + 8.f);
 	move(mItemScroll, 664.f, top + 34.f, 296.f, h - 44.f);
@@ -1087,6 +1088,44 @@ void UCargoTubeStationWidget::BuildTray()
 	field->SetContent(fieldOverlay);
 	UHorizontalBoxSlot* fieldSlot = target->AddChildToHorizontalBox(field);
 	fieldSlot->SetVerticalAlignment(VAlign_Center);
+	// "Full": keep the station topped up to whatever it can hold (follows modules added later). Same recessed slot
+	// box as the field; the label turns orange while it is on.
+	{
+		UButton* button = WidgetTree->ConstructWidget<UButton>();
+		auto slotBrush = [this](float shade)
+		{
+			FSlateBrush b;
+			b.SetResourceObject(LoadAsset<UTexture2D>(CargoTubeVanillaUI::SlotFrame));
+			b.DrawAs = ESlateBrushDrawType::Box;
+			b.Margin = FMargin(0.4f);
+			b.TintColor = FSlateColor(FLinearColor(shade, shade, shade, 0.9f));
+			return b;
+		};
+		FButtonStyle style = button->GetStyle();
+		style.SetNormal(slotBrush(0.02f));
+		style.SetHovered(slotBrush(0.08f));
+		style.SetPressed(slotBrush(0.01f));
+		style.SetNormalPadding(FMargin(6.f, 0.f));
+		style.SetPressedPadding(FMargin(6.f, 0.f));
+		button->SetStyle(style);
+		mFullLabel = MakeText(LOCTEXT("TargetFull", "Full"), 12.f, Muted);
+		mFullLabel->SetJustification(ETextJustify::Center);
+		if (UButtonSlot* content = Cast<UButtonSlot>(button->SetContent(mFullLabel)))
+		{
+			content->SetHorizontalAlignment(HAlign_Fill);
+			content->SetVerticalAlignment(VAlign_Center);
+		}
+		button->OnClicked.AddDynamic(MakeAction(ECargoUIAction::TargetFull, 0), &UCargoTubeUIAction::Fire);
+		SetTip(button, LOCTEXT("TargetFullTip", "Keep this station full: request as much as it can hold"));
+		mFullButton = button;
+		USizeBox* fullBox = WidgetTree->ConstructWidget<USizeBox>();
+		fullBox->SetWidthOverride(64.f);
+		fullBox->SetHeightOverride(34.f);
+		fullBox->SetContent(button);
+		UHorizontalBoxSlot* fullSlot = target->AddChildToHorizontalBox(fullBox);
+		fullSlot->SetVerticalAlignment(VAlign_Center);
+		fullSlot->SetPadding(FMargin(8.f, 0.f, 0.f, 0.f));
+	}
 	mTargetRow = target;
 	Place(target, 350.f, 592.f, 100.f, 40.f, FVector2D::ZeroVector, FVector2D::ZeroVector, true);
 
@@ -1240,20 +1279,35 @@ void UCargoTubeStationWidget::BuildFluidView()
 	if (UClass* tankClass = LoadVanilla(CargoTubeVanillaUI::FluidTank))
 	{
 		mFluidModule = WidgetTree->ConstructWidget<UUserWidget>(tankClass);
+		const FVector2D at = mInventoryPanel ? Cast<UCanvasPanelSlot>(mInventoryPanel->Slot)->GetPosition() : FVector2D(336.f, 262.f);
+		const FVector2D size = mInventoryPanel ? Cast<UCanvasPanelSlot>(mInventoryPanel->Slot)->GetSize() : FVector2D(292.f, 208.f);
 		// Sized directly: the orb's root is a canvas whose parts are anchored to fill it, so it has no desired size of
-		// its own and a scale box would shrink it to nothing.
+		// its own and a scale box would shrink it to nothing. FitFluidOrb sizes it to the panel.
 		USizeBox* orb = WidgetTree->ConstructWidget<USizeBox>();
-		orb->SetWidthOverride(170.f);
-		orb->SetHeightOverride(170.f);
+		mFluidOrbBox = orb;
 		orb->AddChild(mFluidModule);
+		FitFluidOrb(size);
+
+		mFluidModuleName = MakeText(FText::GetEmpty(), 12.f, White, TEXT("SemiBold"));
+		mFluidModuleName->SetJustification(ETextJustify::Center);
+		mFluidModuleAmountText = MakeText(FText::GetEmpty(), 11.f, Orange);
+		mFluidModuleAmountText->SetJustification(ETextJustify::Center);
+
+		UVerticalBox* column = WidgetTree->ConstructWidget<UVerticalBox>();
+		if (UVerticalBoxSlot* s = column->AddChildToVerticalBox(orb)) s->SetHorizontalAlignment(HAlign_Center);
+		if (UVerticalBoxSlot* s = column->AddChildToVerticalBox(mFluidModuleName))
+		{
+			s->SetHorizontalAlignment(HAlign_Center);
+			s->SetPadding(FMargin(0.f, 6.f, 0.f, 0.f));
+		}
+		if (UVerticalBoxSlot* s = column->AddChildToVerticalBox(mFluidModuleAmountText)) s->SetHorizontalAlignment(HAlign_Center);
+
 		UOverlay* host = WidgetTree->ConstructWidget<UOverlay>();
-		if (UOverlaySlot* s = host->AddChildToOverlay(orb))
+		if (UOverlaySlot* s = host->AddChildToOverlay(column))
 		{
 			s->SetHorizontalAlignment(HAlign_Center);
 			s->SetVerticalAlignment(VAlign_Center);
 		}
-		const FVector2D at = mInventoryPanel ? Cast<UCanvasPanelSlot>(mInventoryPanel->Slot)->GetPosition() : FVector2D(336.f, 262.f);
-		const FVector2D size = mInventoryPanel ? Cast<UCanvasPanelSlot>(mInventoryPanel->Slot)->GetSize() : FVector2D(292.f, 208.f);
 		mFluidModulePanel = Place(host, at.X, at.Y, size.X, size.Y, FVector2D::ZeroVector, FVector2D::ZeroVector, false, 2);
 		if (mInventoryPanel) mInventoryPanel->SetVisibility(ESlateVisibility::Collapsed);
 		UE_LOG(LogCargoTube, Log, TEXT("Station UI: fluid orb %s, %s"), *Signature(mFluidModule, TEXT("SetItemDescriptor")), *Signature(mFluidModule, TEXT("UpdateTankValue")));
@@ -1267,6 +1321,15 @@ void UCargoTubeStationWidget::BuildFluidView()
 	mInventoryFallbackHost->AddChild(mFluidList);
 	mFluidRows.Reset();
 	RefreshFluidView();
+}
+
+void UCargoTubeStationWidget::FitFluidOrb(const FVector2D& panelSize)
+{
+	// As big as the panel allows, leaving room for the two caption lines (name, amount) under the orb.
+	if (!mFluidOrbBox) return;
+	const float orbSize = FMath::Max(120.f, FMath::Min(panelSize.X - 20.f, panelSize.Y - 52.f));
+	mFluidOrbBox->SetWidthOverride(orbSize);
+	mFluidOrbBox->SetHeightOverride(orbSize);
 }
 
 void UCargoTubeStationWidget::RefreshFluidView()
@@ -1314,6 +1377,14 @@ void UCargoTubeStationWidget::RefreshFluidView()
 			mFluidModuleAmount = amountM3;
 			mFluidModuleMax = maxM3;
 			CallWithNumbers(mFluidModule, TEXT("UpdateTankValue"), {{NAME_None, maxM3 > 0.f ? FMath::Clamp(amountM3 / maxM3, 0.f, 1.f) : 0.f}});
+		}
+		if (mFluidModuleName)
+			mFluidModuleName->SetText(shown ? UFGItemDescriptor::GetItemName(shown) : LOCTEXT("TankEmpty", "Empty"));
+		if (mFluidModuleAmountText)
+		{
+			const int32 held = shown ? amounts.FindRef(shown) : 0;
+			const int32 capacity = slotCount * FMath::Max(1, shown ? UFGItemDescriptor::GetStackSize(shown) : 50000);
+			mFluidModuleAmountText->SetText(FText::Format(LOCTEXT("TankAmount", "{0} / {1}"), AmountText(station, held), AmountText(station, capacity)));
 		}
 		return;
 	}
@@ -1571,7 +1642,17 @@ TSubclassOf<UFGItemDescriptor> UCargoTubeStationWidget::ShownItem() const
 
 int32 UCargoTubeStationWidget::ShownTarget() const
 {
-	return mHasPending ? mPendingTarget : mStation.IsValid() ? mStation->GetTarget() : 0;
+	return mHasPending ? mPendingTarget : mStation.IsValid() ? mStation->GetTargetSetting() : 0;
+}
+
+bool UCargoTubeStationWidget::ShownFull() const
+{
+	return ShownTarget() == ACargoTubeStation::FullTarget;
+}
+
+int32 UCargoTubeStationWidget::ShownTargetAmount() const
+{
+	return ShownFull() ? TargetCapacity(ShownItem()) : ShownTarget();
 }
 
 int32 UCargoTubeStationWidget::TargetCapacity(TSubclassOf<UFGItemDescriptor> item) const
@@ -1654,8 +1735,8 @@ void UCargoTubeStationWidget::HandleAction(const UCargoTubeUIAction& action)
 	case ECargoUIAction::Item:
 	{
 		const TSubclassOf<UFGItemDescriptor> item = action.Item;
-		// A new item keeps the target within what the station can hold of it.
-		SendConfigure(ShownMode(), item, FMath::Min(ShownTarget(), TargetCapacity(item)));
+		// A new item keeps the target within what the station can hold of it (Full stays Full).
+		SendConfigure(ShownMode(), item, ShownFull() ? ACargoTubeStation::FullTarget : FMath::Min(ShownTarget(), TargetCapacity(item)));
 		return;
 	}
 	case ECargoUIAction::TargetDelta:
@@ -1663,10 +1744,15 @@ void UCargoTubeStationWidget::HandleAction(const UCargoTubeUIAction& action)
 		const TSubclassOf<UFGItemDescriptor> item = ShownItem();
 		const int32 cap = item ? TargetCapacity(item) : TNumericLimits<int32>::Max();
 		// Fluid stations step in m3 (the station counts inventory units, 1000 per m3).
-		const int64 stepped = static_cast<int64>(ShownTarget()) + static_cast<int64>(action.Value) * UnitScale(mStation.Get());
+		const int64 stepped = static_cast<int64>(ShownTargetAmount()) + static_cast<int64>(action.Value) * UnitScale(mStation.Get());
 		SendConfigure(ShownMode(), item, static_cast<int32>(FMath::Clamp<int64>(stepped, 0, cap)));
 		return;
 	}
+	case ECargoUIAction::TargetFull:
+		CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
+		// Off again: the field keeps the amount it showed (the capacity), now as a plain number.
+		SendConfigure(ShownMode(), ShownItem(), ShownFull() ? TargetCapacity(ShownItem()) : ACargoTubeStation::FullTarget);
+		return;
 	}
 }
 
@@ -1677,15 +1763,16 @@ void UCargoTubeStationWidget::Refresh()
 
 	const double now = FPlatformTime::Seconds();
 	if (mHasPending && (now > mPendingUntil || (station->GetMode() == mPendingMode && station->GetItem() == mPendingItem
-		&& station->GetTarget() == mPendingTarget)))
+		&& station->GetTargetSetting() == mPendingTarget)))
 		mHasPending = false;
 	if (mHasPendingSupplier && (now > mPendingSupplierUntil || station->GetLinkedSupplier() == mPendingSupplier.Get()))
 		mHasPendingSupplier = false;
 
 	const ECargoStationMode mode = ShownMode();
 	const TSubclassOf<UFGItemDescriptor> item = ShownItem();
-	const int32 target = ShownTarget();
+	const int32 target = ShownTargetAmount();
 	const bool request = mode == ECargoStationMode::Request;
+	if (mFullLabel) mFullLabel->SetColorAndOpacity(FSlateColor(ShownFull() ? Orange : Muted));
 	const bool supply = mode == ECargoStationMode::Supply;
 
 	// Tray.
@@ -1848,7 +1935,7 @@ void UCargoTubeStationWidget::Refresh()
 		{
 		case ECargoPodState::IdleAtHome: podShort = LOCTEXT("PodShortIdle", "Docked"); break;
 		case ECargoPodState::ToSupplier: podShort = LOCTEXT("PodShortOut", "En route"); break;
-		case ECargoPodState::Loading: podShort = LOCTEXT("PodShortLoading", "Loading"); break;
+		case ECargoPodState::Loading: podShort = LOCTEXT("PodShortLoading", "At supplier"); break;
 		case ECargoPodState::ToHome: podShort = FText::Format(LOCTEXT("PodShortHome", "Returning, {0}"), podCargo); break;
 		case ECargoPodState::Unloading: podShort = LOCTEXT("PodShortUnloading", "Unloading"); break;
 		case ECargoPodState::Docking: podShort = LOCTEXT("PodShortDocking", "Docking"); break;
@@ -2005,7 +2092,9 @@ void UCargoTubeStationWidget::OnTargetTextCommitted(const FText& text, ETextComm
 	const int32 scale = UnitScale(mStation.Get());
 	const int32 value = static_cast<int32>(FMath::Clamp<int64>(typed * scale, 0, item ? TargetCapacity(item) : TNumericLimits<int32>::Max()));
 	mTargetEdit->SetText(FText::AsNumber(value / scale, &FNumberFormattingOptions::DefaultNoGrouping()));
-	if (value != ShownTarget()) SendConfigure(ShownMode(), item, value);
+	// Typing a number turns Full off, but only a changed one: clicking in and out of the field while Full (it shows
+	// the capacity) must not.
+	if (value != ShownTargetAmount()) SendConfigure(ShownMode(), item, value);
 }
 
 void UCargoTubeStationWidget::OnNameCommitted(const FText& text, ETextCommit::Type commitMethod)

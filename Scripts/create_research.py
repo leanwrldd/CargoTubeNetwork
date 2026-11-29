@@ -4,9 +4,9 @@
 #
 # Tree (MAM grid: X = column, Y = row, down):
 #                                 Network (2,0)
-#        Speed 1     Acceleration 1     Station Modules     Pod Capacity 1     Braking 1     row 1
-#        Speed 2     Acceleration 2                         Pod Capacity 2     Braking 2     row 2
-#        Speed 3     Acceleration 3                         Pod Capacity 3     Braking 3     row 3
+#        Speed 1     Acceleration 1     Station Modules     Pod Capacity 1     Braking 1     Rest Time 1     row 1
+#        Speed 2     Acceleration 2                         Pod Capacity 2     Braking 2     Rest Time 2     row 2
+#        Speed 3     Acceleration 3                         Pod Capacity 3     Braking 3     Rest Time 3     row 3
 # "Network" unlocks the tube, support and station; "Station Modules" the module. The upgrade lines are read back by
 # name in C++ (FCargoTubeSettings::Get, UCargoTubeWorldModule::LoadResearch), so keep the names in step.
 # The tree opens once the Hypertube milestone (Schematic_4-4) is bought, where the tubes used to unlock.
@@ -130,10 +130,12 @@ base_speed = 100.0         # km/h
 base_seconds = 30.0        # 0 to top speed
 base_stacks = 1
 base_braking = 13.0        # m/s^2
+base_rest = 30.0           # s, rest at every stop
 speed_scale = table("ResearchSpeedScale")
 accel_divisor = table("ResearchAccelTimeDivisor")
 stacks_scale = [int(v) for v in table("ResearchPodStacksScale")]
 braking_scale = table("ResearchBrakingScale")
+rest_divisor = table("ResearchRestDivisor")
 SETTINGS_NOTE = "\n\nNumbers are for the default mod settings; the settings are the base these upgrades build on."
 
 
@@ -162,6 +164,11 @@ def upgrade_text(line, level):
         return (f"Pod Cargo Capacity {level}",
                 f"Pod cargo capacity increased by {plural(after - before, 'stack')}.\n\n"
                 f"{plural(before, 'stack')} -> {plural(after, 'stack')} per pod.{SETTINGS_NOTE}")
+    if line == "RestTime":
+        before, after = base_rest / rest_divisor[level - 1], base_rest / rest_divisor[level]
+        return (f"Pod Rest Time {level}",
+                f"Pods rest {num(before - after)} s less at each stop.\n\nRest after loading and after unloading "
+                f"{num(before)} -> {num(after)} s.{SETTINGS_NOTE}")
     before, after = base_braking * braking_scale[level - 1], base_braking * braking_scale[level]
     return (f"Pod Braking {level}",
             f"+{num(after - before)} m/s^2 pod braking: pods slow down harder for stations and for the pod ahead.\n\n"
@@ -188,6 +195,11 @@ LINES = {   # line -> (column, icon, [(cost, seconds) per level])
         ([(part("SteelPlate"), 200), (part("ModularFrame"), 50)], 120),   # Steel Beam
         ([(part("ModularFrameHeavy"), 25), (part("Plastic"), 400)], 240),
         ([(part("ModularFrameFused"), 25), (part("AluminumPlateReinforced"), 100)], 480),
+    ]),
+    "RestTime": (5, "IC_CargoPod", [
+        ([(part("Stator"), 50), (part("Plastic"), 200)], 120),
+        ([(part("Computer"), 25), (part("AluminumCasing"), 200)], 240),
+        ([(part("ComputerSuper"), 10), (part("CoolingSystem"), 50)], 480),
     ]),
 }
 
@@ -298,7 +310,7 @@ t.set_editor_property("m_display_name", unreal.Text("CargoTube Network"))
 t.set_editor_property("m_pre_unlock_description", unreal.Text("Purchase the Hypertubes milestone (Tier 4) to open this research."))
 t.set_editor_property("m_post_unlock_description", unreal.Text(
     "Large dual-lane tubes with self-propelled cargo pods. Research the network first, then upgrade pod speed, "
-    "acceleration, braking and cargo capacity."))
+    "acceleration, braking, cargo capacity and rest time."))
 t.set_editor_property("m_research_tree_icon", brush(texture("IC_CargoTube", 256)))
 t.set_editor_property("m_include_in_builds", unreal.IncludeInBuilds.IIB_PUBLIC_BUILDS)
 save(tree)

@@ -9,7 +9,7 @@
 // Made by Scripts/create_research.py. The upgrade lines are read back by FCargoTubeSettings::Get.
 static const TCHAR* ResearchTreePath = TEXT("/CargoTubeNetwork/Research/ResearchTree_CargoTube.ResearchTree_CargoTube_C");
 static const TCHAR* ResearchNodes[] = { TEXT("Network"), TEXT("StationModules") };
-static const TCHAR* ResearchUpgradeLines[] = { TEXT("Speed"), TEXT("Acceleration"), TEXT("PodCapacity"), TEXT("Braking") };
+static const TCHAR* ResearchUpgradeLines[] = { TEXT("Speed"), TEXT("Acceleration"), TEXT("PodCapacity"), TEXT("Braking"), TEXT("RestTime") };
 
 UCargoTubeWorldModule::UCargoTubeWorldModule()
 {

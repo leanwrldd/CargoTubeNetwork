@@ -7,6 +7,8 @@
 #include "FGClearanceData.h"
 #include "CargoTubeNetwork.h"
 #include "FGSplineCollisionComponent.h"
+#include "FGPowerConnectionComponent.h"
+#include "TimerManager.h"
 #include "Net/UnrealNetwork.h"
 
 ACargoTubeBuildable::ACargoTubeBuildable()
@@ -25,6 +27,67 @@ ACargoTubeBuildable::ACargoTubeBuildable()
 
 	mMeshLength = CargoTube::MeshSegmentLengthCm;
 	mHologramClass = ACargoTubeHologram::StaticClass();
+
+	// Third rail: hidden, so wires cannot reach it ("can only be connected through code"), and no wire slots.
+	// mMaxNumConnectionLinks is protected; reflection, like the station's mAllowDaisyChaining.
+	mThirdRail = CreateDefaultSubobject<UFGPowerConnectionComponent>(TEXT("ThirdRail"));
+	mThirdRail->SetupAttachment(RootComponent);
+	mThirdRail->SetIsHidden(true);
+	if (const FIntProperty* maxLinks = FindFProperty<FIntProperty>(UFGCircuitConnectionComponent::StaticClass(), TEXT("mMaxNumConnectionLinks")))
+	{
+		maxLinks->SetPropertyValue_InContainer(mThirdRail, 0);
+	}
+}
+
+void ACargoTubeBuildable::RefreshThirdRail()
+{
+	if (!HasAuthority() || !IsValid(mThirdRail)) return;
+
+	// What the rail should be linked to: the tube at each end, or every other tube on a junction at that end.
+	TArray<UFGCircuitConnectionComponent*, TInlineAllocator<8>> wanted;
+	auto want = [&](const ACargoTubeBuildable* tube)
+	{
+		if (IsValid(tube) && tube != this && IsValid(tube->mThirdRail)) wanted.AddUnique(tube->mThirdRail);
+	};
+	for (int32 end = 0; end < 2; ++end)
+	{
+		const FCargoTubeEndLink link = GetEndLink(end);
+		want(link.Tube);
+		if (IsValid(link.Junction))
+		{
+			for (int32 port = 0; port < link.Junction->GetPortCount(); ++port)
+			{
+				int32 tubeEnd;
+				want(link.Junction->GetTubeAtPort(port, tubeEnd));
+			}
+		}
+	}
+
+	// Only rail-to-rail links are ours to remove: stations and hoverpacks manage their own.
+	TArray<UFGCircuitConnectionComponent*> current;
+	mThirdRail->GetHiddenConnections(current);
+	int32 added = 0, removed = 0;
+	for (UFGCircuitConnectionComponent* other : current)
+	{
+		if (IsValid(other) && Cast<ACargoTubeBuildable>(other->GetOwner()) && !wanted.Contains(other))
+		{
+			mThirdRail->RemoveHiddenConnection(other);
+			++removed;
+		}
+	}
+	for (UFGCircuitConnectionComponent* other : wanted)
+	{
+		if (!mThirdRail->HasHiddenConnection(other))
+		{
+			mThirdRail->AddHiddenConnection(other);
+			++added;
+		}
+	}
+	if (added || removed)
+	{
+		UE_LOG(LogCargoTube, Verbose, TEXT("%s: third rail +%d / -%d link(s), %d now"), *GetName(), added, removed,
+			mThirdRail->GetNumHiddenConnections());
+	}
 }
 
 void ACargoTubeBuildable::BeginPlay()
@@ -42,6 +105,13 @@ void ACargoTubeBuildable::BeginPlay()
 	// made while the tube was not loaded, and new tubes built onto a rolled port.
 	if (HasAuthority()) RefreshEndRolls();
 	AddTubeCollision();
+	// Hidden connections are not saved, and ends are linked from many places (build, junctions, splits, rejoins):
+	// re-check on a slow timer instead of chasing each one. Staggered so a loaded save does not do them all at once.
+	if (HasAuthority())
+	{
+		GetWorldTimerManager().SetTimer(mThirdRailTimer, FTimerDelegate::CreateUObject(this, &ACargoTubeBuildable::RefreshThirdRail),
+			2.f, true, FMath::FRandRange(0.2f, 2.f));
+	}
 	// Repair: a cargo tube end must only ever be linked to another cargo tube or a snap-only support.
 	// Vanilla SetConnection links both sides without asking our CanConnectTo, so a save can hold a link
 	// to something else, and a fluid pipe network reaching a tube crashes the pipe subsystem's rebuild.
@@ -90,8 +160,118 @@ float ACargoTubeBuildable::RollToMatchUp(const FVector& dir, const FVector& up)
 	return FMath::Atan2(-FVector::DotProduct(up, right), FVector::DotProduct(up, conventionUp));
 }
 
+bool ACargoTubeBuildable::HasVerticalRun() const
+{
+	if (mVerticalRunCache >= 0) return mVerticalRunCache == 1;
+	if (!IsValid(mSplineComponent) || mSplineComponent->GetNumberOfSplinePoints() < 2) return false;
+	const float length = GetTubeLength();
+	const int32 n = FMath::Max(2, FMath::CeilToInt(length / CargoTube::MeshSegmentLengthCm) + 1);
+	bool vertical = false;
+	for (int32 i = 0; i < n && !vertical; ++i)
+	{
+		FVector location, direction;
+		GetPointAtDistance(length * i / (n - 1), location, direction);
+		vertical = FMath::Abs(direction.Z) > CargoTube::VerticalEndMinAbsZ;
+	}
+	mVerticalRunCache = vertical ? 1 : 0;
+	return vertical;
+}
+
+void ACargoTubeBuildable::TransportUp(float fromDistance, float toDistance, const FVector& fromUp, TArray<float>* out_distances,
+	TArray<FVector>* out_ups, TArray<FVector>* out_dirs) const
+{
+	// Rotation-minimising frame by double reflection (Wang, Juettler, Zheng, Liu 2008): carries the cross-section along
+	// the spline the way it turns, with no spin about the tube's own axis.
+	const int32 n = FMath::Max(2, FMath::CeilToInt(FMath::Abs(toDistance - fromDistance) / RollSampleStepCm) + 1);
+	FVector x0, t0;
+	GetPointAtDistance(fromDistance, x0, t0);
+	FVector r0 = (fromUp - t0 * FVector::DotProduct(fromUp, t0)).GetSafeNormal();
+	if (r0.IsNearlyZero()) { FVector right; ConventionFrame(t0, right, r0); }
+	for (int32 i = 0; i < n; ++i)
+	{
+		const float d = FMath::Lerp(fromDistance, toDistance, static_cast<float>(i) / (n - 1));
+		FVector x1, t1;
+		GetPointAtDistance(d, x1, t1);
+		if (i > 0)
+		{
+			const FVector v1 = x1 - x0;
+			const double c1 = FVector::DotProduct(v1, v1);
+			FVector rL = r0, tL = t0;
+			if (c1 > 1e-6)
+			{
+				rL = r0 - v1 * (2.0 / c1 * FVector::DotProduct(v1, r0));
+				tL = t0 - v1 * (2.0 / c1 * FVector::DotProduct(v1, t0));
+			}
+			const FVector v2 = t1 - tL;
+			const double c2 = FVector::DotProduct(v2, v2);
+			FVector r1 = c2 > 1e-12 ? rL - v2 * (2.0 / c2 * FVector::DotProduct(v2, rL)) : rL;
+			r1 = (r1 - t1 * FVector::DotProduct(r1, t1)).GetSafeNormal();
+			if (!r1.IsNearlyZero()) r0 = r1;
+		}
+		x0 = x1;
+		t0 = t1;
+		if (out_distances) out_distances->Add(d);
+		if (out_ups) out_ups->Add(r0);
+		if (out_dirs) out_dirs->Add(t0);
+	}
+}
+
+float ACargoTubeBuildable::TransportedEndRoll(int32 fromEnd, float fromRoll) const
+{
+	const float length = GetTubeLength();
+	const float from = fromEnd == 0 ? 0.f : length;
+	FVector location, direction;
+	GetPointAtDistance(from, location, direction);
+	TArray<FVector> ups, dirs;
+	TransportUp(from, length - from, RollUp(direction, fromRoll), nullptr, &ups, &dirs);
+	return RollToMatchUp(dirs.Last(), ups.Last());
+}
+
+void ACargoTubeBuildable::EnsureRollTable() const
+{
+	const float length = GetTubeLength();
+	if (mRollTable.Num() >= 2 && mRollTableKey == FVector(mStartRoll, mEndRoll, length)) return;
+	mRollTable.Reset();
+	if (!IsValid(mSplineComponent) || mSplineComponent->GetNumberOfSplinePoints() < 2 || length <= KINDA_SMALL_NUMBER) return;
+
+	FVector location, direction;
+	GetPointAtDistance(0.f, location, direction);
+	TArray<float> distances;
+	TArray<FVector> ups, dirs;
+	TransportUp(0.f, length, RollUp(direction, mStartRoll), &distances, &ups, &dirs);
+
+	// What is left between the carried-along up and the end's own up is spread evenly over the whole tube.
+	const FVector want = RollUp(dirs.Last(), mEndRoll);
+	const float residual = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(ups.Last(), want), dirs.Last()),
+		FVector::DotProduct(ups.Last(), want));
+	mRollTable.SetNum(distances.Num());
+	for (int32 i = 0; i < distances.Num(); ++i)
+	{
+		const FVector up = FQuat(dirs[i], residual * distances[i] / length).RotateVector(ups[i]);
+		float roll = RollToMatchUp(dirs[i], up);
+		// Unwrapped, so a piece's start and end rolls never lerp the long way round in the shader.
+		if (i > 0) roll = mRollTable[i - 1] + FMath::FindDeltaAngleRadians(mRollTable[i - 1], roll);
+		mRollTable[i] = roll;
+	}
+	mRollTableStep = length / (distances.Num() - 1);
+	mRollTableKey = FVector(mStartRoll, mEndRoll, length);
+}
+
 float ACargoTubeBuildable::GetRollAtDistance(float distance) const
 {
+	if (HasVerticalRun())
+	{
+		// World up means nothing on a vertical run (ConventionFrame's up there is an arbitrary +-X, and it jumps where
+		// the run starts to lean), so tubes with one carry the cross-section along the spline instead. User report
+		// 2026-11-28: rails spiralled down an S-bend dropping from a junction's bottom port.
+		EnsureRollTable();
+		if (mRollTable.Num() >= 2)
+		{
+			const float f = FMath::Clamp(distance / mRollTableStep, 0.f, static_cast<float>(mRollTable.Num() - 1));
+			const int32 i = FMath::Min(FMath::FloorToInt(f), mRollTable.Num() - 2);
+			return FMath::Lerp(mRollTable[i], mRollTable[i + 1], f - i);
+		}
+	}
 	if (mStartRoll == 0.f && mEndRoll == 0.f) return 0.f;
 	const float length = GetTubeLength();
 	const float twist = FMath::Min(CargoTube::TubeEndTwistLengthCm, length * 0.5f);
@@ -119,18 +299,51 @@ void ACargoTubeBuildable::RefreshEndRolls()
 	if (!HasAuthority() || !IsValid(mSplineComponent) || mSplineComponent->GetNumberOfSplinePoints() < 2) return;
 	const float length = GetTubeLength();
 	float rolls[2] = {0.f, 0.f};
+	bool linked[2] = {false, false};
 	for (int32 end = 0; end < 2; ++end)
 	{
 		const UFGPipeConnectionComponentBase* mine = GetTubeConnection(end);
 		const UFGPipeConnectionComponentBase* partner = mine ? mine->GetConnection() : nullptr;
-		if (!partner || !Cast<ACargoTubeJunction>(partner->GetOwner())) continue;
+		if (!partner) continue;
 		FVector location, direction;
 		GetPointAtDistance(end == 0 ? 0.f : length, location, direction);
-		float roll = RollToMatchUp(direction, partner->GetUpVector());
-		// The cross-section looks the same turned half a turn: never twist more than a quarter.
-		if (roll > HALF_PI) roll -= PI;
-		else if (roll < -HALF_PI) roll += PI;
+		// Vertical ends: ConventionFrame's up there is +X going down and -X going up, so a tube built downward sits
+		// half a turn off one built upward. The cross-section is NOT the same turned half a turn (deck, orange
+		// stringers, conduits on top), so match the partner's up exactly. User report 2026-11-28: rails misaligned on
+		// tubes off a junction's top / bottom port.
+		const bool vertical = FMath::Abs(direction.Z) > CargoTube::VerticalEndMinAbsZ;
+		FVector partnerUp;
+		if (Cast<ACargoTubeJunction>(partner->GetOwner()))
+		{
+			partnerUp = partner->GetUpVector();
+		}
+		else if (const ACargoTubeBuildable* tube = Cast<ACargoTubeBuildable>(partner->GetOwner()); tube && vertical && tube != this)
+		{
+			// Continue a rolled vertical run: take the neighbour tube's up where they meet. Level joints stay at world
+			// up on both sides, as before.
+			const int32 partnerEnd = tube->GetTubeConnection(0) == partner ? 0 : 1;
+			partnerUp = tube->GetUpAtDistance(partnerEnd == 0 ? 0.f : tube->GetTubeLength());
+		}
+		else continue;
+		float roll = RollToMatchUp(direction, partnerUp);
+		// Side ports: never twist more than a quarter, as before (GetPortFrameUp flips the pod frame to match).
+		if (!vertical)
+		{
+			if (roll > HALF_PI) roll -= PI;
+			else if (roll < -HALF_PI) roll += PI;
+		}
 		rolls[end] = roll;
+		linked[end] = true;
+	}
+	// A free vertical end of a tube with a vertical run takes whatever the linked end's up turns into when carried along
+	// the tube, so nothing twists on the way; the next tube built on it matches that up.
+	if (HasVerticalRun() && linked[0] != linked[1])
+	{
+		const int32 linkedEnd = linked[0] ? 0 : 1;
+		const int32 freeEnd = 1 - linkedEnd;
+		FVector location, direction;
+		GetPointAtDistance(freeEnd == 0 ? 0.f : length, location, direction);
+		if (FMath::Abs(direction.Z) > CargoTube::VerticalEndMinAbsZ) rolls[freeEnd] = TransportedEndRoll(linkedEnd, rolls[linkedEnd]);
 	}
 	if (FMath::IsNearlyEqual(rolls[0], mStartRoll, 1e-3f) && FMath::IsNearlyEqual(rolls[1], mEndRoll, 1e-3f)) return;
 	UE_LOG(LogCargoTube, Log, TEXT("%s: end rolls %.1f / %.1f deg (were %.1f / %.1f), rebuilding the mesh"), *GetName(),
@@ -245,8 +458,17 @@ void ACargoTubeBuildable::AddTubeCollision()
 			}
 		}
 	}
+	// Replace, not add to, the boxes vanilla put there: they are hypertube-sized (40 x 80 x 80 cm) and on the spline's
+	// axis, so inside a 16 m tube they were a small invisible block in the middle of it (user report 2026-11-29).
+	const int32 vanillaBoxes = mCollisionComponent->mCachedCollisionInfo.Num();
+	mCollisionComponent->mCachedCollisionInfo.Reset();
 	mCollisionComponent->AddBoxes(boxes);
-	UE_LOG(LogCargoTube, Log, TEXT("%s: added %d collision boxes (%d sections) over %.0f cm"), *GetName(), boxes.Num(), count, length);
+	// Rebuild the body from the new list only, whatever AddBoxes did with the old one.
+	mCollisionComponent->DestroyPhysics();
+	mCollisionComponent->CreatePhysics();
+	mCollisionComponent->UpdateBounds();
+	UE_LOG(LogCargoTube, Log, TEXT("%s: replaced %d vanilla collision box(es) with %d (%d sections) over %.0f cm"), *GetName(),
+		vanillaBoxes, boxes.Num(), count, length);
 }
 
 ACargoTubeBuildable* ACargoTubeBuildable::GetNeighbour(int32 end, int32& out_theirEnd) const

@@ -5,6 +5,7 @@
 #include "CargoTubeConnectionComponent.h"
 #include "CargoTubeConstants.h"
 #include "CargoTubeNetwork.h"
+#include "CargoTubeSettings.h"
 #include "CargoTubeJunctionHologram.h"
 #include "Algo/Reverse.h"
 #include "FGBuildableSubsystem.h"
@@ -514,7 +515,24 @@ void ACargoTubeJunction::Book(ACargoPod* pod, int32 inPort, int32 outPort, float
 {
 	if (!pod) return;
 	const double now = GetWorld()->GetTimeSeconds();
-	const double arrival = now + distanceToEntry / FMath::Max(speed, CargoTube::PodMinSpeedCmPerSec);
+	// The EARLIEST the pod could arrive: accelerating from its speed now up to top speed. Not distance / current speed:
+	// a pod slows to arrive on its slot (ACargoPod::JunctionLimit targets ahead / wait), and with arrival taken at the
+	// current speed the slot can never be sooner than that speed allows, so a pod that once slowed for another never
+	// sped up again and crawled the whole approach (seen in game 2026-11-29).
+	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(this);
+	const double top = FMath::Max(settings.PodMaxSpeedCmPerSec, CargoTube::PodMinSpeedCmPerSec);
+	const double v0 = FMath::Clamp<double>(speed, CargoTube::PodMinSpeedCmPerSec, top);
+	const double accel = settings.PodAccelCmPerSec2;
+	double travel;
+	if (accel <= KINDA_SMALL_NUMBER) travel = distanceToEntry / v0;
+	else
+	{
+		const double rampDistance = (top * top - v0 * v0) / (2.0 * accel);
+		travel = distanceToEntry <= rampDistance
+			? (FMath::Sqrt(v0 * v0 + 2.0 * accel * distanceToEntry) - v0) / accel
+			: (top - v0) / accel + (distanceToEntry - rampDistance) / top;
+	}
+	const double arrival = now + travel;
 	FBooking* booking = FindBooking(pod);
 	if (!booking)
 	{

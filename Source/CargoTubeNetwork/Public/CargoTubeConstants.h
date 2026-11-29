@@ -106,8 +106,26 @@ namespace CargoTube
 	 * assembled by Art/build_support_meshes.py.
 	 */
 	constexpr float SupportMinHeightCm = 1200.f;
+	/**
+	 * A free-standing station (built on its own, not clamped onto a tube) is placed on the ground, then raised on legs in
+	 * a second build step, like a belt's height (user decision 2026-11-29). Raised in StationLiftStepCm steps up to
+	 * StationMaxLiftCm. A lift of SupportMinHeightCm - OuterDiameterCm / 2 (4 m) puts its tube centre line at the lowest
+	 * support's height, so a level tube runs from it to a support.
+	 */
+	constexpr float StationLiftStepCm = 100.f;
+	constexpr float StationMaxLiftCm = 2000.f;
+	/** Free-standing legs (ACargoTubeStation::TraceLegs / PoseLegs): one per footprint corner, this far in from it. */
+	constexpr int32 StationLegCount = 4;
+	constexpr float StationLegInsetCm = 100.f;
+	constexpr float StationLegWidthCm = 120.f;      // the leg mesh is scaled to this across, whatever its own size
+	constexpr float StationLegMaxLengthCm = StationMaxLiftCm + 1600.f;   // the lift plus up to 16 m of uneven ground
 	constexpr float SupportHeightStepCm = OuterDiameterCm * 0.5f;
-	constexpr int32 SupportVariationCount = 5;
+	/**
+	 * 12 to 100 m. Was 5 (up to 44 m) until 2026-11-28: past the tallest mesh the pole stayed on the ground and the
+	 * tube floated above it. A drop taller than the tallest support is refused (UCargoTubeCDSupportTooShort).
+	 */
+	constexpr int32 SupportVariationCount = 12;
+	constexpr float SupportMaxHeightCm = SupportMinHeightCm + (SupportVariationCount - 1) * SupportHeightStepCm;
 	constexpr float SupportColumnWidthCm = 300.f;   // art pole is 277 cm since 2026-11-20 (thicker supports)
 
 	/**
@@ -204,6 +222,8 @@ namespace CargoTube
 	 * section looks the same turned 180 degrees, so a roll never needs to exceed 90 degrees.
 	 */
 	constexpr float TubeEndTwistLengthCm = 2400.f;
+	/** A tube end counts as vertical (twist matched exactly, no half-turn shortcut) when its direction's |Z| is above this. */
+	constexpr float VerticalEndMinAbsZ = 0.9f;
 
 	/**
 	 * Bottom entry junction (ACargoTubeJunctionBottom, user ask 2026-11-26): the junction plus port 4 facing straight
@@ -242,6 +262,7 @@ namespace CargoTube
 	 *   Acceleration: time to top speed    30 ->  20 /  15 /  10 s (to the current top speed, whatever it is)
 	 *   PodCapacity:  stacks per pod        1 ->   2 /   4 /   8
 	 *   Braking:      braking              13 -> 19.5 / 26 /  39 m/s^2
+	 *   RestTime:     pod rest per stop    30 ->  20 /  10 /   5 s (a divisor, like Acceleration; user decision 2026-11-28)
 	 * Braking replaced the old Station Storage line (user decision 2026-11-25).
 	 * Scripts/create_research.py reads these tables to write the research texts; keep the "{ a, b, c, d }" form.
 	 */
@@ -250,6 +271,7 @@ namespace CargoTube
 	constexpr float ResearchAccelTimeDivisor[] = { 1.f, 1.5f, 2.f, 3.f };
 	constexpr int32 ResearchPodStacksScale[] = { 1, 2, 4, 8 };
 	constexpr float ResearchBrakingScale[] = { 1.f, 1.5f, 2.f, 3.f };
+	constexpr float ResearchRestDivisor[] = { 1.f, 1.5f, 3.f, 6.f };
 
 	/** Spline sanity limits for the hologram. Vanilla routing makes well under this many points. */
 	constexpr int32 MaxSplinePoints = 64;

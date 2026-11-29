@@ -146,7 +146,7 @@ EExecutionStatus ACargoTubeCommand::ExecuteCommand_Implementation(UCommandSender
 	}
 	if (verb == TEXT("off"))
 	{
-		station->Configure(ECargoStationMode::Off, station->GetItem(), station->GetTarget());
+		station->Configure(ECargoStationMode::Off, station->GetItem(), station->GetTargetSetting());
 		Sender->SendChatMessage(TEXT("Station off."));
 		return EExecutionStatus::COMPLETED;
 	}
@@ -191,7 +191,7 @@ EExecutionStatus ACargoTubeCommand::ExecuteCommand_Implementation(UCommandSender
 	if (verb == TEXT("supply"))
 	{
 		// Supply takes whatever its belt brings; an item argument (old syntax) is accepted and ignored.
-		station->Configure(ECargoStationMode::Supply, station->GetItem(), station->GetTarget());
+		station->Configure(ECargoStationMode::Supply, station->GetItem(), station->GetTargetSetting());
 		Sender->SendChatMessage(TEXT("Station supplies whatever its input belt brings."));
 		return EExecutionStatus::COMPLETED;
 	}

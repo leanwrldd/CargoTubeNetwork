@@ -27,7 +27,7 @@ struct CARGOTUBENETWORK_API FCargoTubeSettings
 	float PodAccelCmPerSec2 = 2777.8f / 30.f;  // = PodMaxSpeedCmPerSec / PodSecondsToTopSpeed
 	float PodDecelCmPerSec2 = 1300.f;
 	int32 PodCapacityStacks = 1;               // a pod carries this many stacks of its item
-	float PodTransferSeconds = 3.f;            // rest after unloading (transfers are instant; key TransferSeconds kept)
+	float PodTransferSeconds = 30.f;           // rest at every stop, after loading and after unloading (transfers are instant)
 	float PodDockSeconds = 1.5f;               // moving through the hatch, each way
 
 	// Stations
@@ -41,6 +41,7 @@ struct CARGOTUBENETWORK_API FCargoTubeSettings
 	int32 AccelLevel = 0;
 	int32 PodCapacityLevel = 0;
 	int32 BrakingLevel = 0;
+	int32 RestLevel = 0;
 
 	/**
 	 * Current settings with the purchased MAM upgrades applied. Re-read from the config manager at most once a second and cached, so it is cheap to call

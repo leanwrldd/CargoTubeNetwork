@@ -28,6 +28,8 @@ enum class ECargoUIAction : uint8
 	SupplierPicker,
 	/** A row of the supplier list: link to Station (none = automatic). */
 	Supplier,
+	/** Tray "Full" button beside the request target: toggles keeping the station full. */
+	TargetFull,
 };
 
 /** Click target for one button: vanilla buttons fire parameterless events, so each button gets its own proxy. */
@@ -117,6 +119,7 @@ private:
 	/** Fluid stations: tank rows (fluid, fill bar, m3) in place of the vanilla item slot grid. */
 	void BuildFluidView();
 	void RefreshFluidView();
+	void FitFluidOrb(const FVector2D& panelSize);
 	/** Finds and binds the player inventory panel's grid(s) once the window has created them. */
 	void BindPlayerInventory();
 	/** Our own input preprocessor reports these (they reach us even when a vanilla slot consumes the event). */
@@ -140,7 +143,11 @@ private:
 	void SendConfigure(ECargoStationMode mode, TSubclassOf<UFGItemDescriptor> item, int32 target);
 	ECargoStationMode ShownMode() const;
 	TSubclassOf<UFGItemDescriptor> ShownItem() const;
+	/** The target as set (ACargoTubeStation::FullTarget while Full), pending change included. */
 	int32 ShownTarget() const;
+	bool ShownFull() const;
+	/** The target as an amount: the station's capacity for the shown item while Full. */
+	int32 ShownTargetAmount() const;
 	int32 TargetCapacity(TSubclassOf<UFGItemDescriptor> item) const;
 
 	/** Supplier link (Request): optimistic like SendConfigure. Null = automatic. */
@@ -275,6 +282,10 @@ private:
 	 *  load; mFluidList (plain gauges) is shown then. */
 	UPROPERTY(Transient) TObjectPtr<UUserWidget> mFluidModule;
 	UPROPERTY(Transient) TObjectPtr<UWidget> mFluidModulePanel;
+	/** Captions under the orb: the fluid's name and "amount / capacity". */
+	UPROPERTY(Transient) TObjectPtr<class USizeBox> mFluidOrbBox;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> mFluidModuleName;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> mFluidModuleAmountText;
 	UPROPERTY(Transient) TSubclassOf<UFGItemDescriptor> mFluidModuleShown;
 	bool mFluidModuleTyped = false;
 	float mFluidModuleAmount = -1.f;
@@ -296,6 +307,9 @@ private:
 	/** Index = ECargoStationMode (Off unused: the standby switch is Off). */
 	UPROPERTY(Transient) TArray<TObjectPtr<UWidget>> mModeButtons;
 	UPROPERTY(Transient) TObjectPtr<UWidget> mTargetRow;
+	/** "Full" toggle beside the target field, and its label (orange while on). */
+	UPROPERTY(Transient) TObjectPtr<class UButton> mFullButton;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> mFullLabel;
 	/** The editable text inside the vanilla Widget_InputBox (or the fallback UEditableText). */
 	UPROPERTY(Transient) TObjectPtr<UEditableText> mTargetEdit;
 	/** "Supplier" label + button showing the linked supplier ("Automatic" when none); Request only. */

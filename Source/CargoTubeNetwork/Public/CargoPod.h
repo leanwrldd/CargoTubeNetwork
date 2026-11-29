@@ -134,7 +134,7 @@ public:
 
 	bool IsIdleAtHome() const { return mState == ECargoPodState::IdleAtHome; }
 
-	/** Server: still resting after unloading (loading and unloading are instant; this is the transfer time instead). */
+	/** Server: still resting after a stop (loading and unloading are instant; this is the transfer time instead). */
 	bool IsCoolingDown() const { return mCooldownLeft > 0.f; }
 
 	/** Bay at home this pod waits in, NoBay while it is out of the bay column (see ACargoTubeStation::EnterBayColumn). */
@@ -277,8 +277,10 @@ private:
 	int32 mLegIndex = 0;
 	float mLegDistance = 0.f;
 	float mTimer = 0.f;
-	/** Seconds of rest left after unloading (server). Not saved: pods respawn rested. */
+	/** Seconds of rest left after unloading at home, or after loading at the supplier (server). Not saved: pods respawn rested. */
 	float mCooldownLeft = 0.f;
+	/** Server: loaded and now resting in the supplier's dock (still in the Loading state, see Tick). */
+	bool mLoadedAtSupplier = false;
 	float mSpeed = 0.f;
 	float mTierProgress = 0.f;
 	bool mBottomTier = false;

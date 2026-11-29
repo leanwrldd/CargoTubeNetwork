@@ -9,6 +9,7 @@
 #include "EngineUtils.h"
 #include "FGPipeConnectionComponent.h"
 #include "Buildables/FGBuildable.h"
+#include "FGRecipe.h"
 #include "Hologram/FGPipelinePoleHologram.h"
 #include "Hologram/FGWallAttachmentHologram.h"
 #include "Components/StaticMeshComponent.h"
@@ -33,6 +34,46 @@ namespace
 	constexpr double AnywhereOnActorCm = 1.0e7;
 }
 
+#define LOCTEXT_NAMESPACE "CargoTubeNetwork"
+
+UCargoTubeCDSupportTooShort::UCargoTubeCDSupportTooShort()
+{
+	mDisqfualifyingText = FText::Format(LOCTEXT("SupportTooShort", "Too high above the ground: cargo tube supports reach up to {0} m!"),
+		FText::AsNumber(FMath::RoundToInt(CargoTube::SupportMaxHeightCm / 100.f)));
+}
+
+#undef LOCTEXT_NAMESPACE
+
+void ACargoTubeHologram::CheckValidPlacement()
+{
+	Super::CheckValidPlacement();
+	if (mSplineData.Num() < 2) return;
+
+	// Each pole variation is one fixed-height mesh. When the tube end is higher above the ground than the tallest
+	// one, vanilla leaves the pole standing on the ground at its tallest and the tube floats above it (seen in
+	// game 2026-11-28 with a 44 m cap). Refuse that instead of building a support that holds nothing.
+	constexpr float ToleranceCm = 100.f;
+	for (int32 i = 0; i < 2; ++i)
+	{
+		const AFGPipelinePoleHologram* pole = mChildPoleHologram[i];
+		if (!IsValid(pole) || pole->IsDisabled()) continue;
+		const FVector tubeEnd = GetActorTransform().TransformPosition(i == 0 ? mSplineData[0].Location : mSplineData.Last().Location);
+		const float poleTop = pole->GetActorLocation().Z + pole->GetPoleHeight();
+		if (tubeEnd.Z - poleTop > ToleranceCm)
+		{
+			AddConstructDisqualifier(UCargoTubeCDSupportTooShort::StaticClass());
+			const double now = FPlatformTime::Seconds();
+			if (now - mLastSupportShortLogTime > 2.0)
+			{
+				UE_LOG(LogCargoTube, Log, TEXT("Support: pole %d tops out at %.0f cm (height %.0f) but the tube end is at %.0f cm; refused"),
+					i, poleTop, pole->GetPoleHeight(), tubeEnd.Z);
+				mLastSupportShortLogTime = now;
+			}
+			return;
+		}
+	}
+}
+
 ACargoTubeHologram::ACargoTubeHologram()
 {
 	// Vanilla Holo_PipeHyper is bend 300, 2D bend 199, min bend 75; see CargoTubeConstants.h for ours.
@@ -40,6 +81,65 @@ ACargoTubeHologram::ACargoTubeHologram()
 	mBendRadius2D = CargoTube::BendRadius2DCm;
 	mMinBendRadius = CargoTube::MinBendRadiusCm;
 	mMaxSplineLength = CargoTube::MaxSplineLengthCm;
+}
+
+void ACargoTubeHologram::SpawnChildren(AActor* hologramOwner, FVector spawnLocation, APawn* hologramInstigator)
+{
+	static const TCHAR* SupportRecipePath = TEXT("/CargoTubeNetwork/Recipe_CargoTubeSupport.Recipe_CargoTubeSupport_C");
+	UClass* const before = mDefaultPipelineSupportRecipe.Get();
+	UClass* const ours = LoadClass<UFGRecipe>(nullptr, SupportRecipePath);
+	if (!ours)
+	{
+		UE_LOG(LogCargoTube, Error, TEXT("Support: could not load %s; tube poles stay %s"), SupportRecipePath, *GetNameSafe(before));
+	}
+	else if (before != ours)
+	{
+		mDefaultPipelineSupportRecipe = ours;
+		UE_LOG(LogCargoTube, Warning, TEXT("Support: %s had support recipe %s, forced to %s"), *GetName(), *GetNameSafe(before), *ours->GetName());
+	}
+	else
+	{
+		UE_LOG(LogCargoTube, Verbose, TEXT("Support: %s already uses %s"), *GetName(), *ours->GetName());
+	}
+
+	Super::SpawnChildren(hologramOwner, spawnLocation, hologramInstigator);
+	if (!ours) return;
+
+	// The ConstructionPreferences mod (2.1.1) hooks pipe hologram child spawning and swaps every pipeline's pole
+	// children for its own vanilla pipe supports (seen 2026-11-28: children Holo_PipelineSupport_C, built
+	// Build_PipelineSupport_C, although our recipe was set). Put ours back: same child name, disabled like vanilla.
+	for (int32 i = 0; i < 2; ++i)
+	{
+		AFGPipelinePoleHologram* old = mChildPoleHologram[i];
+		if (old && old->GetRecipe() == ours) continue;
+
+		const FString oldDesc = old ? FString::Printf(TEXT("%s (recipe %s)"), *old->GetClass()->GetName(), *GetNameSafe(old->GetRecipe().Get())) : TEXT("none");
+		FName childName = NAME_None;
+		if (old)
+		{
+			if (const FName* key = mChildrenNameLookupMap.FindKey(old)) childName = *key;
+			mChildrenNameLookupMap.Remove(childName);
+			mChildren.Remove(old);
+			old->Destroy();
+		}
+		if (childName.IsNone()) childName = *FString::Printf(TEXT("CargoTubeSupport%d"), i);
+
+		AFGHologram* spawned = SpawnChildHologramFromRecipe(this, childName, ours, hologramOwner, spawnLocation);
+		AFGPipelinePoleHologram* pole = Cast<AFGPipelinePoleHologram>(spawned);
+		if (!pole)
+		{
+			UE_LOG(LogCargoTube, Error, TEXT("Support: %s could not spawn %s as pole child %d (got %s)"),
+				*GetName(), *ours->GetName(), i, *GetNameSafe(spawned));
+			if (spawned) spawned->Destroy();
+			mChildPoleHologram[i] = nullptr;
+			continue;
+		}
+		pole->SetDisabled(true);
+		pole->SetPoleHeight(CargoTube::SupportMinHeightCm);
+		mChildPoleHologram[i] = pole;
+		UE_LOG(LogCargoTube, Log, TEXT("Support: %s pole child %d was %s, replaced with %s"),
+			*GetName(), i, *oldDesc, *pole->GetClass()->GetName());
+	}
 }
 
 const TCHAR* ACargoTubeHologram::ValidateSpline(const TArray<FSplinePointData>& spline) const

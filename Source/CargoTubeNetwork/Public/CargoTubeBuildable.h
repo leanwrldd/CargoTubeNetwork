@@ -68,7 +68,11 @@ public:
 	/** The roll that turns ConventionFrame's up onto `up` (projected square to `dir`). */
 	static float RollToMatchUp(const FVector& dir, const FVector& up);
 
-	/** Cross-section roll (radians) at a distance: the end rolls eased out over CargoTube::TubeEndTwistLengthCm. */
+	/**
+	 * Cross-section roll (radians) at a distance: the end rolls eased out over CargoTube::TubeEndTwistLengthCm, or, on a
+	 * tube with a vertical run, a rotation-minimising frame from the start roll with the rest of the twist to the end
+	 * roll spread evenly.
+	 */
 	float GetRollAtDistance(float distance) const;
 	/** Cross-section up (world) at a distance along the spline, twist included. */
 	FVector GetUpAtDistance(float distance) const;
@@ -81,10 +85,27 @@ public:
 	 */
 	void RefreshEndRolls();
 
+	/** True when any part of the spline runs (near) vertical. Cached: a built tube's spline never changes. */
+	bool HasVerticalRun() const;
+
 	/** World location and travel direction at a distance along the spline. */
 	void GetPointAtDistance(float distance, FVector& out_location, FVector& out_direction) const;
 
+	/**
+	 * Hidden power connection along the whole tube, like a railroad track's third rail. Linked (hidden connections)
+	 * to the rails of the tubes at both ends, through junctions too, and to the power connection of every station
+	 * on the tube, so one wired station powers the whole line. Hoverpacks draw from it (FCargoTubeHoverPower).
+	 */
+	class UFGPowerConnectionComponent* GetThirdRail() const { return mThirdRail; }
+
+	/** Server: adds and removes this tube's rail-to-rail hidden connections to match its end links. On a timer. */
+	void RefreshThirdRail();
+
 protected:
+	UPROPERTY(VisibleAnywhere, Category = "Cargo Tube")
+	TObjectPtr<class UFGPowerConnectionComponent> mThirdRail;
+	FTimerHandle mThirdRailTimer;
+
 	/**
 	 * Shadow stand-in (SM_CargoTube_ShadowProxy, set on Build_CargoTube by create_assets.py): a solid 1 m
 	 * cylinder whose material only draws in the shadow pass. When set, the segment mesh casts no shadow and one
@@ -100,6 +121,25 @@ protected:
 	float mEndRoll = 0.f;
 	UFUNCTION()
 	void OnRep_EndRolls();
+	/** HasVerticalRun: -1 not worked out yet, else 0 / 1. */
+	mutable int8 mVerticalRunCache = -1;
+
+	/** Roll samples for tubes with a vertical run (GetRollAtDistance), every mRollTableStep cm, for the key below. */
+	static constexpr float RollSampleStepCm = 25.f;
+	mutable TArray<float> mRollTable;
+	mutable float mRollTableStep = 0.f;
+	/** (start roll, end roll, length) the table was built for. */
+	mutable FVector mRollTableKey = FVector(-1000.0, -1000.0, -1.0);
+	void EnsureRollTable() const;
+
+	/**
+	 * Carries `fromUp` along the spline from one distance to another without spin (rotation-minimising frame).
+	 * Fills the sample distances, ups and travel directions (any may be null).
+	 */
+	void TransportUp(float fromDistance, float toDistance, const FVector& fromUp, TArray<float>* out_distances,
+		TArray<FVector>* out_ups, TArray<FVector>* out_dirs) const;
+	/** The roll the other end gets when `fromRoll` at `fromEnd` is carried along the tube without spin. */
+	float TransportedEndRoll(int32 fromEnd, float fromRoll) const;
 	/** Removes and re-adds the mesh pieces, so a new twist shows. */
 	void RebuildTubeInstances();
 

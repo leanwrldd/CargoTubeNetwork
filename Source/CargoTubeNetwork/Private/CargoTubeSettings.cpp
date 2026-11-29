@@ -150,8 +150,9 @@ UCargoTubeConfiguration::UCargoTubeConfiguration(const FObjectInitializer& Objec
 		TEXT("How quickly a pod slows for the pod ahead and for stations. Bends never slow a pod."), d.PodDecelCmPerSec2 / 100.f, 0.5f, 200.f);
 	AddFloat(pods, TEXT("CapacityStacks"), TEXT("Cargo Capacity (stacks)"),
 		TEXT("How many stacks of its item a pod carries per trip. Whole numbers."), static_cast<float>(d.PodCapacityStacks), 1.f, 100.f);
-	AddFloat(pods, TEXT("TransferSeconds"), TEXT("Pod Rest Time (s)"),
-		TEXT("Loading and unloading are instant. After unloading, a pod rests in its bay this long before it can go out again; a rested pod further up goes past resting ones. A station without power holds a docked pod until power returns."), d.PodTransferSeconds, 0.f, 60.f);
+	// New key (was TransferSeconds, default 3 s): a config saved with the old default must not keep the short rest.
+	AddFloat(pods, TEXT("RestSeconds"), TEXT("Base Pod Rest Time (s)"),
+		TEXT("Loading and unloading are instant; a pod rests this long at every stop instead. At the supplier it rests in the dock after loading (holding that dock). At home it rests in its bay after unloading, and a rested pod further up goes past resting ones. MAM research shortens it (30 s base: 20 / 10 / 5 s). A station without power holds a docked pod until power returns."), d.PodTransferSeconds, 0.f, 300.f);
 	AddFloat(pods, TEXT("DockSeconds"), TEXT("Docking Time (s)"),
 		TEXT("How long a pod takes to move between the tube and the inside of a station, each way."), d.PodDockSeconds, 0.2f, 10.f);
 
@@ -197,7 +198,7 @@ const FCargoTubeSettings& FCargoTubeSettings::Get(const UObject* worldContext)
 	s.PodAccelCmPerSec2 = s.PodMaxSpeedCmPerSec / s.PodSecondsToTopSpeed;
 	s.PodDecelCmPerSec2 = ReadFloat(pods, TEXT("Braking"), d.PodDecelCmPerSec2 / 100.f, 0.5f, 200.f) * 100.f;
 	s.PodCapacityStacks = FMath::RoundToInt(ReadFloat(pods, TEXT("CapacityStacks"), static_cast<float>(d.PodCapacityStacks), 1.f, 100.f));
-	s.PodTransferSeconds = ReadFloat(pods, TEXT("TransferSeconds"), d.PodTransferSeconds, 0.f, 60.f);
+	s.PodTransferSeconds = ReadFloat(pods, TEXT("RestSeconds"), d.PodTransferSeconds, 0.f, 300.f);
 	s.PodDockSeconds = ReadFloat(pods, TEXT("DockSeconds"), d.PodDockSeconds, 0.2f, 10.f);
 	s.StationInventorySlots = FMath::RoundToInt(ReadFloat(stations, TEXT("InventorySlots"), static_cast<float>(d.StationInventorySlots), 1.f, 200.f));
 	s.StationModuleInventorySlots = FMath::RoundToInt(ReadFloat(stations, TEXT("InventorySlotsPerModule"), static_cast<float>(d.StationModuleInventorySlots), 0.f, 200.f));
@@ -210,18 +211,20 @@ const FCargoTubeSettings& FCargoTubeSettings::Get(const UObject* worldContext)
 	s.AccelLevel = ResearchLevel(schematics, TEXT("Acceleration"));
 	s.PodCapacityLevel = ResearchLevel(schematics, TEXT("PodCapacity"));
 	s.BrakingLevel = ResearchLevel(schematics, TEXT("Braking"));
+	s.RestLevel = ResearchLevel(schematics, TEXT("RestTime"));
 	s.PodMaxSpeedCmPerSec *= CargoTube::ResearchSpeedScale[s.SpeedLevel];
 	s.PodSecondsToTopSpeed /= CargoTube::ResearchAccelTimeDivisor[s.AccelLevel];
 	s.PodAccelCmPerSec2 = s.PodMaxSpeedCmPerSec / s.PodSecondsToTopSpeed;   // to the upgraded top speed
 	s.PodDecelCmPerSec2 *= CargoTube::ResearchBrakingScale[s.BrakingLevel];
+	s.PodTransferSeconds /= CargoTube::ResearchRestDivisor[s.RestLevel];
 	s.PodCapacityStacks *= CargoTube::ResearchPodStacksScale[s.PodCapacityLevel];
 
 	// Log only when something changed (string compare: a struct Memcmp would also see padding bytes).
 	static FString lastLogged;
-	const FString summary = FString::Printf(TEXT("top speed %.0f km/h, 0 to top in %.1f s (accel %.1f), brake %.1f m/s^2, %d stack(s)/pod, transfer %.1f s, dock %.1f s, %d station slots (+%d per module), power %.1f MW active (+%.1f per active module); research speed %d, accel %d, pod capacity %d, braking %d"),
+	const FString summary = FString::Printf(TEXT("top speed %.0f km/h, 0 to top in %.1f s (accel %.1f), brake %.1f m/s^2, %d stack(s)/pod, rest %.1f s, dock %.1f s, %d station slots (+%d per module), power %.1f MW active (+%.1f per active module); research speed %d, accel %d, pod capacity %d, braking %d, rest %d"),
 		s.PodMaxSpeedCmPerSec / KmhToCmPerSec, s.PodSecondsToTopSpeed, s.PodAccelCmPerSec2 / 100.f, s.PodDecelCmPerSec2 / 100.f,
 		s.PodCapacityStacks, s.PodTransferSeconds, s.PodDockSeconds, s.StationInventorySlots, s.StationModuleInventorySlots, s.StationPowerMW,
-		s.StationModulePowerMW, s.SpeedLevel, s.AccelLevel, s.PodCapacityLevel, s.BrakingLevel);
+		s.StationModulePowerMW, s.SpeedLevel, s.AccelLevel, s.PodCapacityLevel, s.BrakingLevel, s.RestLevel);
 	if (summary != lastLogged)
 	{
 		UE_LOG(LogCargoTube, Log, TEXT("Settings%s: %s"), root ? TEXT("") : TEXT(" (config not found, defaults)"), *summary);
