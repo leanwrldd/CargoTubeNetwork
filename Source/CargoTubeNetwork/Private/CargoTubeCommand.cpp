@@ -5,6 +5,7 @@
 #include "Command/CommandSender.h"
 #include "EngineUtils.h"
 #include "FGPlayerController.h"
+#include "GameFramework/Character.h"
 #include "ItemAmount.h"
 #include "Resources/FGItemDescriptor.h"
 #include "UObject/UObjectIterator.h"
@@ -69,7 +70,7 @@ ACargoTubeCommand::ACargoTubeCommand()
 	CommandName = TEXT("ct");
 	Aliases = {TEXT("cargotube")};
 	MinNumberOfArguments = 1;
-	Usage = FText::FromString(TEXT("/ct info | /ct supply | /ct request <target> <item> | /ct link <station name> | /ct link auto | /ct off | /ct pods [on|off]"));
+	Usage = FText::FromString(TEXT("/ct info | /ct supply | /ct request <target> <item> | /ct link <station name> | /ct link auto | /ct off | /ct pods [on|off] | /ct eject"));
 }
 
 EExecutionStatus ACargoTubeCommand::ExecuteCommand_Implementation(UCommandSender* Sender, const TArray<FString>& Arguments, const FString& Label)
@@ -98,6 +99,21 @@ EExecutionStatus ACargoTubeCommand::ExecuteCommand_Implementation(UCommandSender
 
 	AFGPlayerController* pc = Sender ? Sender->GetPlayer() : nullptr;
 	APawn* pawn = pc ? pc->GetPawn() : nullptr;
+
+	// Pioneer transport escape hatch: steps a riding pioneer out at once (at the destination). No station needed.
+	if (Arguments[0].Equals(TEXT("eject"), ESearchCase::IgnoreCase))
+	{
+		ACargoPod* ride = ACargoPod::FindRideOf(Cast<ACharacter>(pawn));
+		if (!ride)
+		{
+			Sender->SendChatMessage(TEXT("You are not riding a pod."), FLinearColor::Red);
+			return EExecutionStatus::UNCOMPLETED;
+		}
+		ride->EjectPassenger(TEXT("/ct eject"));
+		Sender->SendChatMessage(TEXT("Stepped out of the pod."));
+		return EExecutionStatus::COMPLETED;
+	}
+
 	if (!pawn)
 	{
 		Sender->SendChatMessage(TEXT("Run this as a player standing next to a cargo tube station."), FLinearColor::Red);

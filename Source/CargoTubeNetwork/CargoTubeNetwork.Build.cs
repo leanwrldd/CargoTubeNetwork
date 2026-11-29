@@ -6,6 +6,9 @@ public class CargoTubeNetwork : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		CppStandard = CppStandardVersion.Cpp20;
+		// Each .cpp keeps file-local helpers (palette colours, small formatters) in anonymous namespaces under short
+		// names; unity builds glue files together and those collide. The module is small, so build files separately.
+		bUseUnity = false;
 
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject",

@@ -178,6 +178,8 @@ public:
 	/** What the station holds of `item` at most: every slot one stack. */
 	int32 GetCapacityFor(TSubclassOf<UFGItemDescriptor> item) const;
 	ACargoTubeBuildable* GetTube() const { return mTube.Get(); }
+	/** The pod Blueprint this station spawns (BP_CargoPod); passenger pods use it too. */
+	TSubclassOf<ACargoPod> GetPodClass() const { return mPodClass; }
 	float GetTubeDistance() const { return mTubeDistance; }
 	/** The pod worth showing: the first one that is busy, else the first one. Null without pods. Server only. */
 	ACargoPod* GetPod() const;
@@ -536,4 +538,8 @@ private:
 	/** Runtime leg meshes (MakeLegs), posed from mLegLengths. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> mLegMeshes;
+
+	/** Airport-style display board on the outer wall (CargoTubeStationDisplay.h). Not on dedicated servers. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UCargoTubeStationDisplayComponent> mDisplay;
 };

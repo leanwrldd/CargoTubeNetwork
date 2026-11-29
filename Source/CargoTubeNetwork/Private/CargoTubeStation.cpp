@@ -5,6 +5,7 @@
 #include "CargoTubeConstants.h"
 #include "CargoTubeNetwork.h"
 #include "CargoTubeStationHologram.h"
+#include "CargoTubeStationDisplay.h"
 #include "CargoTubeStationModule.h"
 #include "CargoTubeStationWidget.h"
 #include "CargoTubeRouting.h"
@@ -177,6 +178,16 @@ void ACargoTubeStation::BeginPlay()
 
 	ApplyPortDirections();
 	PoseClamp(this, mClampPitch);   // saved, or replicated before BeginPlay; the server refreshes it in ResolveTube
+
+	// Display board: cosmetic, fed from replicated state, so every machine that draws builds its own.
+	if (GetNetMode() != NM_DedicatedServer && RootComponent)
+	{
+		mDisplay = NewObject<UCargoTubeStationDisplayComponent>(this, TEXT("DisplayBoard"), RF_Transient);
+		mDisplay->SetupAttachment(RootComponent);
+		mDisplay->SetRelativeLocationAndRotation(UCargoTubeStationDisplayComponent::StationLocalLocation(),
+			UCargoTubeStationDisplayComponent::StationLocalRotation());
+		mDisplay->RegisterComponent();
+	}
 	if (IsValid(mPowerConnection) && IsValid(mPowerInfo)) mPowerConnection->SetPowerInfo(mPowerInfo);
 	if (!HasAuthority()) return;
 	if (mStationName.IsEmpty()) SetStationName(FString());

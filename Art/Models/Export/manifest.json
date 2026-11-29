@@ -17,19 +17,20 @@
       "bounds_min_cm": [
         0.0,
         -841.7,
-        -798.0
+        -788.0
       ],
       "bounds_max_cm": [
         100.0,
         841.7,
-        798.0
+        797.3
       ],
-      "triangles": 24588,
+      "triangles": 11896,
       "material_slots": [
         "CT_Glass",
-        "CT_Steel_Dark",
+        "CT_Paint_Light",
         "CT_Steel",
         "CT_Paint_Orange",
+        "CT_Steel_Dark",
         "CT_Emissive"
       ],
       "sockets": {

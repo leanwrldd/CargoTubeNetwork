@@ -1,5 +1,12 @@
 #include "CargoPod.h"
 
+#include "Camera/CameraComponent.h"
+#include "CargoPassengerHud.h"
+#include "CargoTubeRouting.h"
+#include "FGCharacterPlayer.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "CargoTubeBuildable.h"
 #include "CargoTubeConstants.h"
 #include "CargoTubeJunction.h"
@@ -57,6 +64,9 @@ namespace
 		case ECargoPodState::WaitingForDock: return TEXT("waiting for dock");
 		case ECargoPodState::Parking: return TEXT("lift up to its bay");
 		case ECargoPodState::Unparking: return TEXT("lift down to the dock");
+		case ECargoPodState::PassengerBoarding: return TEXT("passenger boarding");
+		case ECargoPodState::PassengerRide: return TEXT("passenger ride");
+		case ECargoPodState::PassengerArrived: return TEXT("passenger arrived");
 		}
 		return TEXT("?");
 	}
@@ -94,10 +104,25 @@ void ACargoPod::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetim
 	DOREPLIFETIME(ACargoPod, mCargoCount);
 	DOREPLIFETIME(ACargoPod, mNet);
 	DOREPLIFETIME(ACargoPod, mHighlighted);
+	DOREPLIFETIME(ACargoPod, mPassengerTrip);
+	DOREPLIFETIME(ACargoPod, mPassenger);
+	DOREPLIFETIME(ACargoPod, mPassengerDestination);
+	DOREPLIFETIME(ACargoPod, mPassengerEta);
+	DOREPLIFETIME(ACargoPod, mPassengerProgress);
+	DOREPLIFETIME(ACargoPod, mPassengerExit);
+	DOREPLIFETIME(ACargoPod, mPassengerExitYaw);
 }
 
 void ACargoPod::EndPlay(const EEndPlayReason::Type reason)
 {
+	// A passenger pod going away with the pioneer still aboard (world shutting down, or a bug): never leave them hidden
+	// and stuck. Server steps them out; every machine ends its local view of the ride.
+	if (HasAuthority() && mPassenger && reason != EEndPlayReason::EndPlayInEditor && reason != EEndPlayReason::Quit)
+	{
+		const ACargoTubeStation* at = mPassengerDestination ? mPassengerDestination.Get() : mPassengerOrigin.Get();
+		UnboardPassenger(at ? PassengerExitFor(at, mPassenger) : FTransform(FRotator(0.f, GetActorRotation().Yaw, 0.f), GetActorLocation()));
+	}
+	if (ACharacter* rider = mLocalRider.Get()) EndLocalRide(rider);
 	if (HasAuthority() && mHighlighted) RemoveAsRepresentation();
 	if (mTravelLoopPlaying) CargoTubeSound::PlayOn(this, CargoTubeSound::TravelLoopStop);
 	mTravelLoopPlaying = false;
@@ -291,7 +316,7 @@ void ACargoPod::PlayStateSound(ECargoPodState from, ECargoPodState to)
 	case ECargoPodState::Unloading: CargoTubeSound::PlayOn(this, CargoTubeSound::Unload); break;
 	default: break;
 	}
-	if (from == ECargoPodState::Undocking && (to == ECargoPodState::ToSupplier || to == ECargoPodState::ToHome))
+	if (from == ECargoPodState::Undocking && IsRidingState(to))
 	{
 		CargoTubeSound::PlayOn(this, CargoTubeSound::HatchClose);
 		CargoTubeSound::PlayOn(this, CargoTubeSound::Depart);   // launch whoosh as it starts to accelerate
@@ -299,7 +324,7 @@ void ACargoPod::PlayStateSound(ECargoPodState from, ECargoPodState to)
 	if (from == ECargoPodState::Docking) CargoTubeSound::PlayOn(this, CargoTubeSound::HatchClose);
 
 	// Travel loop while it rides the tube (started on departure, stopped when it stops for a dock or docks).
-	const bool travelling = to == ECargoPodState::ToSupplier || to == ECargoPodState::ToHome;
+	const bool travelling = IsRidingState(to);
 	if (travelling && !mTravelLoopPlaying)
 	{
 		CargoTubeSound::PlayOn(this, CargoTubeSound::TravelLoop);
@@ -315,9 +340,20 @@ void ACargoPod::PlayStateSound(ECargoPodState from, ECargoPodState to)
 void ACargoPod::Tick(float dt)
 {
 	Super::Tick(dt);
+	if (mPassengerTrip)
+	{
+		UpdateLocalRider();   // polls too: the pawn may replicate after the pod
+		TickRideCamera(dt);
+	}
 	if (!HasAuthority())
 	{
 		TickClient(dt);
+		return;
+	}
+	if (mPassengerTrip)
+	{
+		TickPassenger(dt);
+		UpdateNetMotion();
 		return;
 	}
 
@@ -741,7 +777,7 @@ bool ACargoPod::RoutePoint(float ahead, FVector& out) const
 
 bool ACargoPod::GetLanePosition(const ACargoTubeBuildable*& outTube, float& outDistance, int8& outDirection, bool& outBottomTier) const
 {
-	if ((mState != ECargoPodState::ToSupplier && mState != ECargoPodState::ToHome && mState != ECargoPodState::WaitingForDock)
+	if ((!IsRidingState(mState) && mState != ECargoPodState::WaitingForDock)
 		|| !mLegs.IsValidIndex(mLegIndex) || !mLegs[mLegIndex].Tube.IsValid())
 		return false;
 	const FCargoTubeLeg& leg = mLegs[mLegIndex];
@@ -1030,6 +1066,11 @@ void ACargoPod::PlaceAt(const FCargoTubeLeg& leg, float distance, float tierProg
 
 void ACargoPod::AbortToHome(const TCHAR* why)
 {
+	if (mPassengerTrip)
+	{
+		EjectPassenger(why);
+		return;
+	}
 	ACargoTubeStation* home = mHome.Get();
 	UE_LOG(LogCargoTube, Warning, TEXT("%s: trip aborted (%s), returning to %s"), *GetName(), why, home ? *home->GetName() : TEXT("?"));
 	// No safe route back: snap home, into its bay. Cargo stays aboard and is unloaded there.
@@ -1039,7 +1080,7 @@ void ACargoPod::AbortToHome(const TCHAR* why)
 
 void ACargoPod::UpdateNetMotion()
 {
-	const bool travelling = mState == ECargoPodState::ToSupplier || mState == ECargoPodState::ToHome || mState == ECargoPodState::WaitingForDock;
+	const bool travelling = IsRidingState(mState) || mState == ECargoPodState::WaitingForDock;
 	const bool onTube = travelling && mLegs.IsValidIndex(mLegIndex) && mLegs[mLegIndex].Tube.IsValid();
 	const bool inJunction = travelling && mLegs.IsValidIndex(mLegIndex) && mLegs[mLegIndex].Junction.IsValid();
 	mNet.Junction = inJunction ? mLegs[mLegIndex].Junction.Get() : nullptr;

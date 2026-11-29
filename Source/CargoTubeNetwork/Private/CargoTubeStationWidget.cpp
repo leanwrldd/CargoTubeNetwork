@@ -5,6 +5,7 @@
 #include "CargoTubeNetwork.h"
 #include "CargoTubeRemoteCallObject.h"
 #include "CargoTubeSound.h"
+#include "CargoTubeTravelPanel.h"
 #include "Components/Button.h"
 #include "Components/ButtonSlot.h"
 #include "Components/CanvasPanel.h"
@@ -90,6 +91,7 @@ namespace CargoTubeVanillaUI
 	const TCHAR* StandbyUnpressed = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/StandbyButtonUnpressed.StandbyButtonUnpressed");
 	const TCHAR* SlotFrame = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/WindowWidget/RectangleBackground_Rounded.RectangleBackground_Rounded");
 	const TCHAR* TabIcon = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/default_tab_icon.default_tab_icon");
+	const TCHAR* TransportTabIcon = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/Map_Icon.Map_Icon");
 	const TCHAR* UseAction = TEXT("/Game/FactoryGame/Inputs/Player/Actions/IA_Use.IA_Use");
 }
 
@@ -324,23 +326,65 @@ namespace
 	}
 
 	/**
-	 * Gives Widget_Window_DarkMode one header tab (mTabs is an array of the Blueprint struct ImageAndText:
-	 * a Text and a Texture), so the header draws as the game's tab bar like the Drone Port's.
+	 * Sets Widget_Window_DarkMode's header tabs (mTabs is an array of the Blueprint struct ImageAndText: a Text and a
+	 * Texture), so the header draws as the game's tab bar, like the train menu's "Train Station | Timetable". Clicks come
+	 * back through its OnTabButtonClicked(int32 ButtonIndex).
 	 */
-	void AddWindowTab(UUserWidget* window, const FText& title, UTexture2D* icon)
+	void SetWindowTabs(UUserWidget* window, const TArray<TPair<FText, UTexture2D*>>& entries)
 	{
 		FArrayProperty* tabs = FindProp<FArrayProperty>(window, TEXT("mTabs"));
 		FStructProperty* inner = tabs ? CastField<FStructProperty>(tabs->Inner) : nullptr;
 		if (!inner) return;
 		FScriptArrayHelper helper(tabs, tabs->ContainerPtrToValuePtr<void>(window));
-		if (helper.Num() > 0) return;
-		uint8* element = helper.GetRawPtr(helper.AddValue());
-		for (TFieldIterator<FProperty> it(inner->Struct); it; ++it)
+		helper.EmptyValues();
+		for (const TPair<FText, UTexture2D*>& entry : entries)
 		{
-			if (FTextProperty* t = CastField<FTextProperty>(*it)) t->SetPropertyValue_InContainer(element, title);
-			else if (FObjectPropertyBase* o = CastField<FObjectPropertyBase>(*it); o && icon && icon->IsA(o->PropertyClass))
-				o->SetObjectPropertyValue_InContainer(element, icon);
+			uint8* element = helper.GetRawPtr(helper.AddValue());
+			for (TFieldIterator<FProperty> it(inner->Struct); it; ++it)
+			{
+				if (FTextProperty* t = CastField<FTextProperty>(*it)) t->SetPropertyValue_InContainer(element, entry.Key);
+				else if (FObjectPropertyBase* o = CastField<FObjectPropertyBase>(*it); o && entry.Value && entry.Value->IsA(o->PropertyClass))
+					o->SetObjectPropertyValue_InContainer(element, entry.Value);
+			}
 		}
+	}
+
+	/** True when `dispatcher` on `obj` broadcasts exactly one int32 (safe to bind a UFUNCTION(int32) to it). */
+	bool DispatcherTakesOneInt(UObject* obj, FName dispatcher)
+	{
+		FMulticastDelegateProperty* prop = FindProp<FMulticastDelegateProperty>(obj, dispatcher);
+		const UFunction* sig = prop ? prop->SignatureFunction.Get() : nullptr;
+		if (!sig) return false;
+		int32 count = 0;
+		bool ints = true;
+		for (TFieldIterator<FProperty> it(sig); it && it->HasAnyPropertyFlags(CPF_Parm); ++it)
+		{
+			++count;
+			ints &= CastField<FIntProperty>(*it) != nullptr;
+		}
+		return count == 1 && ints;
+	}
+
+	/** Calls a Blueprint function and returns its first int output parameter (`fallback` if missing). */
+	int32 CallReadOutInt(UObject* obj, FName name, int32 fallback)
+	{
+		UFunction* fn = obj ? obj->FindFunction(name) : nullptr;
+		if (!fn) return fallback;
+		uint8* params = static_cast<uint8*>(FMemory_Alloca_Aligned(FMath::Max<int32>(fn->ParmsSize, 1), fn->GetMinAlignment()));
+		FMemory::Memzero(params, fn->ParmsSize);
+		for (TFieldIterator<FProperty> it(fn); it && it->HasAnyPropertyFlags(CPF_Parm); ++it) it->InitializeValue_InContainer(params);
+		obj->ProcessEvent(fn, params);
+		int32 result = fallback;
+		for (TFieldIterator<FProperty> it(fn); it && it->HasAnyPropertyFlags(CPF_Parm); ++it)
+		{
+			if (const FIntProperty* i = CastField<FIntProperty>(*it); i && it->HasAnyPropertyFlags(CPF_OutParm | CPF_ReturnParm))
+			{
+				result = i->GetPropertyValue_InContainer(params);
+				break;
+			}
+		}
+		for (TFieldIterator<FProperty> it(fn); it && it->HasAnyPropertyFlags(CPF_Parm); ++it) it->DestroyValue_InContainer(params);
+		return result;
 	}
 
 	FText PodStateText(ECargoPodState state, int32 cargo, TSubclassOf<UFGItemDescriptor> item, float speedKmh)
@@ -396,7 +440,21 @@ public:
 	}
 	virtual bool HandleMouseButtonUpEvent(FSlateApplication& app, const FPointerEvent& e) override
 	{
-		if (UCargoTubeStationWidget* w = Owner.Get(); w && app.IsDragDropping()) w->OnGlobalDragRelease(e.GetScreenSpacePosition(), app.GetDragDroppingContent());
+		if (UCargoTubeStationWidget* w = Owner.Get())
+		{
+			if (app.IsDragDropping()) w->OnGlobalDragRelease(e.GetScreenSpacePosition(), app.GetDragDroppingContent());
+			if (e.GetEffectingButton() == EKeys::LeftMouseButton) w->OnGlobalPointerUp(e.GetScreenSpacePosition());
+		}
+		return false;
+	}
+	virtual bool HandleMouseButtonDownEvent(FSlateApplication& app, const FPointerEvent& e) override
+	{
+		if (UCargoTubeStationWidget* w = Owner.Get(); w && e.GetEffectingButton() == EKeys::LeftMouseButton) w->OnGlobalPointerDown(e.GetScreenSpacePosition());
+		return false;
+	}
+	virtual bool HandleMouseMoveEvent(FSlateApplication& app, const FPointerEvent& e) override
+	{
+		if (UCargoTubeStationWidget* w = Owner.Get()) w->OnGlobalPointerMove(e.GetScreenSpacePosition(), e.IsMouseButtonDown(EKeys::LeftMouseButton));
 		return false;
 	}
 	virtual const TCHAR* GetDebugName() const override { return TEXT("CargoTubeStationInput"); }
@@ -798,7 +856,17 @@ void UCargoTubeStationWidget::BuildTree()
 	size->SetWidthOverride(BodyWidth);
 	size->SetHeightOverride(BodyHeight);
 	mCanvas = WidgetTree->ConstructWidget<UCanvasPanel>();
-	size->SetContent(mCanvas);
+	// Two tabs share the body: the station (mCanvas) and pioneer transport (mTravel), one of them visible.
+	UOverlay* body = WidgetTree->ConstructWidget<UOverlay>();
+	size->SetContent(body);
+	mTravel = WidgetTree->ConstructWidget<UCargoTubeTravelPanel>();
+	for (UWidget* page : {static_cast<UWidget*>(mCanvas.Get()), static_cast<UWidget*>(mTravel.Get())})
+	{
+		UOverlaySlot* pageSlot = body->AddChildToOverlay(page);
+		pageSlot->SetHorizontalAlignment(HAlign_Fill);
+		pageSlot->SetVerticalAlignment(VAlign_Fill);
+	}
+	mTravel->SetVisibility(ESlateVisibility::Collapsed);
 	if (UTexture2D* bg = LoadAsset<UTexture2D>(CargoTubeVanillaUI::Backdrop))
 	{
 		UImage* image = WidgetTree->ConstructWidget<UImage>();
@@ -823,8 +891,15 @@ void UCargoTubeStationWidget::BuildTree()
 		// settings). Moves between the two grids go through our RCO (see BindPlayerInventory).
 		SetBool(mWindow, TEXT("mCanShowInventory"), true);
 		SetBool(mWindow, TEXT("mCreateInventoryAddonOnConstruction"), true);
-		AddWindowTab(mWindow, title, LoadAsset<UTexture2D>(CargoTubeVanillaUI::TabIcon));
+		SetWindowTabs(mWindow, {
+			{title, LoadAsset<UTexture2D>(CargoTubeVanillaUI::TabIcon)},
+			{LOCTEXT("TransportTab", "Pioneer Transport"), LoadAsset<UTexture2D>(CargoTubeVanillaUI::TransportTabIcon)},
+		});
 		BindDispatcher(mWindow, TEXT("OnClose"), this, GET_FUNCTION_NAME_CHECKED(UCargoTubeStationWidget, CloseWindow));
+		if (DispatcherTakesOneInt(mWindow, TEXT("OnTabButtonClicked")))
+			BindDispatcher(mWindow, TEXT("OnTabButtonClicked"), this, GET_FUNCTION_NAME_CHECKED(UCargoTubeStationWidget, OnWindowTabClicked));
+		else
+			UE_LOG(LogCargoTube, Warning, TEXT("Station UI: OnTabButtonClicked is not (int32), tabs follow GetActiveTabIndex only"));
 		// After the window is initialized (ConstructWidget did that), so its named slot exists.
 		mWindow->SetContentForSlot(TEXT("WindowBody"), size);
 		AfterConstruct([this, title]
@@ -838,6 +913,9 @@ void UCargoTubeStationWidget::BuildTree()
 	else
 	{
 		Place(MakeStandardButton(LOCTEXT("Close", "Close"), MakeAction(ECargoUIAction::Close, 0)), -10.f, 10.f, 100.f, 40.f,
+			FVector2D(1.f, 0.f), FVector2D(1.f, 0.f), true, 10);
+		// No tab header without the vanilla window: a button opens the transport tab instead.
+		Place(MakeStandardButton(LOCTEXT("TransportButton", "Pioneer Transport"), MakeAction(ECargoUIAction::Tab, 1)), -120.f, 10.f, 160.f, 40.f,
 			FVector2D(1.f, 0.f), FVector2D(1.f, 0.f), true, 10);
 		WidgetTree->RootWidget = size;
 	}
@@ -1239,6 +1317,11 @@ void UCargoTubeStationWidget::BindStation()
 	if (!station) return;
 	mBound = true;
 	mStation = station;
+	if (mTravel)
+	{
+		TWeakObjectPtr<UCargoTubeStationWidget> weakThis(this);
+		mTravel->Setup(station, this, [weakThis] { if (UCargoTubeStationWidget* w = weakThis.Get()) w->CloseWindow(); });
+	}
 
 	if (station->IsFluidStation())
 	{
@@ -1711,6 +1794,9 @@ void UCargoTubeStationWidget::HandleAction(const UCargoTubeUIAction& action)
 	case ECargoUIAction::Close:
 		CloseWindow();
 		return;
+	case ECargoUIAction::Tab:
+		SetActiveTab(mActiveTab == action.Value ? 0 : action.Value);   // the fallback button toggles
+		return;
 	case ECargoUIAction::Mode:
 		CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
 		SendConfigure(static_cast<ECargoStationMode>(action.Value), ShownItem(), ShownTarget());
@@ -2039,6 +2125,17 @@ void UCargoTubeStationWidget::NativeTick(const FGeometry& geometry, float dt)
 		CloseWindow();   // dismantled while open
 		return;
 	}
+	if (mWindow)
+	{
+		// Second route for tab clicks: act only when the window's own index changes (it may never change if the window
+		// leaves switching to its owner, and then must not undo a click that came through OnTabButtonClicked).
+		const int32 polled = CallReadOutInt(mWindow, TEXT("GetActiveTabIndex"), mPolledTab);
+		if (polled != mPolledTab)
+		{
+			mPolledTab = polled;
+			SetActiveTab(polled);
+		}
+	}
 	ApplyFilter();
 	BindPlayerInventory();
 	mRefreshTimer -= dt;
@@ -2283,6 +2380,40 @@ void UCargoTubeStationWidget::MoveFromSlot(UUserWidget* slot, bool fromStation)
 			: LOCTEXT("PutFailed", "Nothing moved: this station does not take that item here."));
 		mErrorUntil = FPlatformTime::Seconds() + 3.0;
 	}
+}
+
+void UCargoTubeStationWidget::OnWindowTabClicked(int32 ButtonIndex)
+{
+	SetActiveTab(ButtonIndex);
+}
+
+void UCargoTubeStationWidget::SetActiveTab(int32 tab)
+{
+	tab = FMath::Clamp(tab, 0, 1);
+	if (tab == mActiveTab || !mTravel) return;
+	mActiveTab = tab;
+	const bool transport = tab == 1;
+	mCanvas->SetVisibility(transport ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+	mTravel->SetShown(transport);
+	// The player inventory beside the window belongs to the station tab.
+	if (mWindow) CallWith<FBoolProperty>(mWindow, TEXT("SetInventoryVisibility"), !transport);
+	CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
+	UE_LOG(LogCargoTube, Log, TEXT("Station UI: %s tab"), transport ? TEXT("pioneer transport") : TEXT("station"));
+}
+
+void UCargoTubeStationWidget::OnGlobalPointerDown(const FVector2D& at)
+{
+	if (mTravel && mActiveTab == 1) mTravel->OnPointerDown(at);
+}
+
+void UCargoTubeStationWidget::OnGlobalPointerMove(const FVector2D& at, bool leftDown)
+{
+	if (mTravel && mActiveTab == 1) mTravel->OnPointerMove(at, leftDown);
+}
+
+void UCargoTubeStationWidget::OnGlobalPointerUp(const FVector2D& at)
+{
+	if (mTravel && mActiveTab == 1) mTravel->OnPointerUp(at);
 }
 
 void UCargoTubeStationWidget::CloseWindow()

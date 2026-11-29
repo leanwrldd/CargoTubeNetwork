@@ -30,6 +30,8 @@ enum class ECargoUIAction : uint8
 	Supplier,
 	/** Tray "Full" button beside the request target: toggles keeping the station full. */
 	TargetFull,
+	/** Fallback window only (no vanilla tab header): switches to tab Value. */
+	Tab,
 };
 
 /** Click target for one button: vanilla buttons fire parameterless events, so each button gets its own proxy. */
@@ -93,6 +95,10 @@ public:
 	UFUNCTION()
 	void OnPlayerSlotMoved(UUserWidget* SourceInventorySlot);
 
+	/** Widget_Window_DarkMode.OnTabButtonClicked(int32 ButtonIndex): 0 = Cargo Tube Station, 1 = Pioneer Transport. */
+	UFUNCTION()
+	void OnWindowTabClicked(int32 ButtonIndex);
+
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeConstruct() override;
@@ -128,6 +134,16 @@ private:
 	/** The vanilla slot widget under a screen position in the station grid or the player grid(s). */
 	UUserWidget* FindSlotUnder(const FVector2D& screenPosition, bool& outFromStation) const;
 	void MoveAllFromSlot(UUserWidget* slot, bool fromStation);
+	/** Pointer events for the transport tab's map (clicks on stations, drag fallback). */
+	void OnGlobalPointerDown(const FVector2D& screenPosition);
+	void OnGlobalPointerMove(const FVector2D& screenPosition, bool leftDown);
+	void OnGlobalPointerUp(const FVector2D& screenPosition);
+	/** Shows tab 0 (station) or 1 (pioneer transport). */
+	void SetActiveTab(int32 tab);
+	int32 mActiveTab = 0;
+	/** Last value read from the window's GetActiveTabIndex (polled as a second route; only changes are acted on). */
+	int32 mPolledTab = 0;
+	UPROPERTY(Transient) TObjectPtr<class UCargoTubeTravelPanel> mTravel;
 	TSharedPtr<class IInputProcessor> mInputProcessor;
 	TArray<TWeakObjectPtr<UUserWidget>> mPlayerGrids;
 	double mNextPlayerSearchAt = 0.0;

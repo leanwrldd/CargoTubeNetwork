@@ -1,6 +1,8 @@
 #include "CargoTubeRemoteCallObject.h"
 
+#include "CargoPod.h"
 #include "CargoTubeNetwork.h"
+#include "FGChatManager.h"
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
 #include "FGInventoryLibrary.h"
@@ -193,4 +195,55 @@ bool UCargoTubeRemoteCallObject::MoveAllOfType(APlayerController* pc, ACargoTube
 	UE_LOG(LogCargoTube, Log, TEXT("%s: moved all %s, %d item(s) %s"), *station->GetName(), *GetNameSafe(item), moved,
 		from == storage ? TEXT("to the player") : TEXT("into the station"));
 	return moved > 0;
+}
+
+// ------------------------------------------------------------------------------------------------ pioneer transport
+
+void UCargoTubeRemoteCallObject::Server_RequestPassengerTrip_Implementation(ACargoTubeStation* origin, ACargoTubeStation* destination)
+{
+	const FString error = ACargoPod::StartPassengerTrip(GetOwnerPlayerController(), origin, destination);
+	if (!error.IsEmpty())
+	{
+		UE_LOG(LogCargoTube, Log, TEXT("RCO: passenger trip refused: %s"), *error);
+		Client_PassengerTripRefused(error);
+	}
+}
+
+void UCargoTubeRemoteCallObject::Client_PassengerTripRefused_Implementation(const FString& reason)
+{
+	ShowLocalMessage(GetOwnerPlayerController(), FString::Printf(TEXT("Pioneer transport: %s"), *reason));
+}
+
+bool UCargoTubeRemoteCallObject::RequestPassengerTrip(APlayerController* pc, ACargoTubeStation* origin, ACargoTubeStation* destination, FString& outError)
+{
+	outError.Reset();
+	if (!IsValid(origin) || !IsValid(destination))
+	{
+		outError = TEXT("That station is gone.");
+		return false;
+	}
+	if (origin->HasAuthority())
+	{
+		outError = ACargoPod::StartPassengerTrip(pc, origin, destination);
+		return outError.IsEmpty();
+	}
+	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
+	if (!rco)
+	{
+		outError = TEXT("Could not reach the server.");
+		return false;
+	}
+	rco->Server_RequestPassengerTrip(origin, destination);
+	return true;
+}
+
+void UCargoTubeRemoteCallObject::ShowLocalMessage(const UObject* worldContext, const FString& text)
+{
+	UWorld* world = worldContext ? worldContext->GetWorld() : nullptr;
+	AFGChatManager* chat = world ? AFGChatManager::Get(world) : nullptr;
+	if (!chat) return;
+	FChatMessageStruct message;
+	message.MessageText = FText::FromString(text);
+	message.MessageType = EFGChatMessageType::CMT_SystemMessage;
+	chat->AddChatMessageToReceived(message);
 }

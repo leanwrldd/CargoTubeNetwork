@@ -60,6 +60,23 @@ public:
 	static bool RequestConfigure(APlayerController* pc, ACargoTubeStation* station, ECargoStationMode mode,
 		TSubclassOf<UFGItemDescriptor> item, int32 target);
 
+	/** Pioneer transport: ride a pod from `origin` (the player stands at it) to `destination`. */
+	UFUNCTION(Server, Reliable)
+	void Server_RequestPassengerTrip(ACargoTubeStation* origin, ACargoTubeStation* destination);
+
+	/** The server refused a ride; shown to the player in chat. */
+	UFUNCTION(Client, Reliable)
+	void Client_PassengerTripRefused(const FString& reason);
+
+	/**
+	 * Same routing as RequestConfigure. With authority the answer is known at once: false and outError set when refused.
+	 * On a client it is sent (true) and a refusal comes back in chat.
+	 */
+	static bool RequestPassengerTrip(APlayerController* pc, ACargoTubeStation* origin, ACargoTubeStation* destination, FString& outError);
+
+	/** A system line in the local player's chat. */
+	static void ShowLocalMessage(const UObject* worldContext, const FString& text);
+
 private:
 	/** An RCO needs at least one replicated property, or it never replicates to its owning client. */
 	UPROPERTY(Replicated)

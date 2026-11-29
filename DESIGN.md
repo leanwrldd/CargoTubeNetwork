@@ -498,3 +498,56 @@ Press E on a station: `UCargoTubeStationWidget` (Source/.../CargoTubeStationWidg
 - **Status for clients.** The station replicates tube link, pod state, cargo, pod speed and port state, with
   `FlushNetDormancy` on change. Untested on a client, including whether the station inventory's contents replicate.
 - Close on E (keys mapped to `IA_Use`, fallback E) and Esc are native code.
+
+## Pioneer transport (2026-11-30; builds, NOT tested in game yet)
+
+User ask: a second tab in the station window, like the train menu's map and station list; pick a station and a pod
+carries the pioneer there.
+
+- **Tab.** `Widget_Window_DarkMode` gets two `mTabs` entries ("Cargo Tube Station", "Pioneer Transport", icon
+  `Map_Icon`). Clicks arrive on `OnTabButtonClicked(int32 ButtonIndex)` (signature read from the SML project with
+  `UCargoTubeDevLibrary`; checked again at runtime before binding). Second route: the window's `GetActiveTabIndex` is
+  polled every frame and only changes are acted on. The two pages share the body in an overlay: `mCanvas` (station)
+  and `UCargoTubeTravelPanel`. The player inventory beside the window is hidden on the transport tab.
+- **Map.** The game's own `Widget_Map`, embedded as the locomotive menu does, built the first time the tab opens. Panning
+  uses its input actions via `ListenForInputActions(this window)`. If a drag does not move the map picture, the panel
+  pans `mMapScrollContainer`'s render translation itself (logged once). Zoom: the map's own wheel handling, plus a
+  slider calling `ZoomMap(double)` between `mMinZoom` and `mMaxZoom`. Opening the tab zooms to 35 % of the range and
+  calls `ScrollToWorldPosition(station)`.
+- **Overlay** (`UCargoTubeMapOverlay`, an SLeafWidget, hit-test invisible). It is not inside the map's zoom/pan tree.
+  Each frame it projects normalized positions (`UFGMapFunctionLibrary::GetNormalizedPosition`) through the `mMap`
+  image's cached geometry, so lines stay thin, icons stay one size and text stays sharp. It draws tubes (dark casing,
+  warm line, sampled every 15 m, rebuilt every 5 s), junctions, pods on the tubes (passenger pods in cyan) and station
+  markers (vanilla `MapCompass_StaticActor_*` pieces plus the station icon). "You are here" has a white pulsing ring.
+  The selected destination is orange, with its route glowing and light pulses running along it. Without a map image
+  it draws its own backdrop and fits the network into the box. Clicks: the window's input preprocessor forwards
+  down/move/up, and a click under 6 px of travel picks the marker within 16 px.
+- **List** (left): departing-from card, search, destinations sorted by route length. Route length and ride time
+  (`EstimateTravelSeconds` + 2 dock moves + boarding) need the tube links, so only single player and the host have
+  them. Clients see the straight-line distance. Unreachable stations are greyed and sorted last.
+- **Trip** (server, `ACargoPod::StartPassengerTrip`, `CargoPodPassenger.cpp`). Checks: in reach (50 m), alive, not
+  driving or already riding, both stations on tubes, origin powered, a route exists. A pod of the origin's
+  `mPodClass` spawns in the origin's dock with `mPassengerTrip` set. It runs `TickPassenger` instead of the cargo
+  logic, but uses the cargo pod's motion, lanes, following, junction booking, dock moves, sounds and client smoothing.
+  States, appended: `PassengerBoarding` (0.9 s, the camera blends out), Undocking, `PassengerRide`, Docking,
+  `PassengerArrived` (2 s, then the pod is destroyed). **Passenger pods never claim docks**, so a parked cargo pod
+  cannot hold a pioneer in the tube; the two may overlap in a dock for a moment.
+- **Seating.** On the server the pioneer is hidden, with collision off and `DisableMovement`, attached to the pod
+  (snap location), and `bIgnoreClientMovementErrorChecksAndCorrection` set for the ride. Equipment attached to them is
+  hidden too, then shown again. Getting out: detach, `TeleportTo` the exit, `MOVE_Falling`, corrections back on. The exit
+  is in front of the outer face, traced to the ground within 6 m below the station floor; otherwise the roof of the
+  stack. `mPassenger`, `mPassengerExit` and the yaw replicate. The rider's machine (`UpdateLocalRider`, from OnRep and
+  a tick poll) does the same seating locally. It adds a spring arm and camera to the pod: chase view, lag, no roll,
+  free look from the control rotation, a speed FOV kick. It also adds `UCargoPassengerHud` (destination, km/h, arrival
+  time, progress bar). Getting out turns the view back to the pawn, facing away from the station.
+- **Safety:** a timeout (120 s + 4x the ride + docks) ejects at the destination, as do a dismantled destination and a
+  route broken mid-ride. If the passenger disappears, the pod is removed. A pod ended with the pioneer aboard steps them
+  out in EndPlay. `/ct eject` steps out at once.
+- **Server path:** `UCargoTubeRemoteCallObject::RequestPassengerTrip` (direct with authority, else
+  `Server_RequestPassengerTrip`; a refusal comes back in chat through `Client_PassengerTripRefused`).
+- **Not known until tested:** whether `Widget_Map` pans and zooms embedded this way (it needs its interact window); the
+  `Map_Icon` tab icon path; whether the FG camera manager accepts a non-pawn view target (if it doesn't, the ride still
+  works, seen from inside the pod); saving mid-ride (pods are not saved, so the pioneer would load at tube height);
+  multiplayer client seating and corrections.
+- `Scripts/check_station_ui.py` only checks paths in `CargoTubeStationWidget.cpp`. The transport tab's vanilla paths are
+  in `CargoTubeTravelPanel.cpp` (`CargoTravelUI`) and `CargoTubeMapOverlay.cpp` (`CargoMapStyle`).

@@ -10,6 +10,11 @@
 class ACargoTubeBuildable;
 class ACargoTubeJunction;
 class ACargoTubeStation;
+class ACharacter;
+class APlayerController;
+class UCameraComponent;
+class UCargoPassengerHud;
+class USpringArmComponent;
 class UFGItemDescriptor;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -29,6 +34,10 @@ enum class ECargoPodState : uint8
 	WaitingForDock,  // stopped in the lane: another pod holds that station's dock
 	Parking,         // riding the lift from the home dock up to its bay
 	Unparking,       // riding the lift from its bay down to the home dock
+	// Pioneer transport (a passenger pod, spawned for one trip; see ACargoPod::StartPassengerTrip).
+	PassengerBoarding,   // in the origin's dock, the pioneer aboard, the camera blending out to the chase view
+	PassengerRide,       // riding the tubes to the destination
+	PassengerArrived,    // in the destination's dock, the pioneer stepped out; the pod goes away shortly
 };
 
 /** What clients need to draw the pod smoothly: where it is along which tube, and how fast it goes. */
@@ -161,6 +170,31 @@ public:
 
 	/** Server: every pod travelling on `tube` (distance, direction, bottom tier), from a per-frame index. */
 	static void ForEachPodOnTube(UWorld* world, const ACargoTubeBuildable* tube, TFunctionRef<void(const ACargoPod*, float, int8, bool)> visit);
+
+	// ------------------------------------------------------------------ pioneer transport
+
+	/**
+	 * Server: sends `pc`'s pioneer from `origin` to `destination` in a pod of its own (DESIGN.md "Pioneer transport").
+	 * Checks reach, power and the route, spawns the pod in the origin's dock and seats the pioneer. Returns an empty
+	 * string on success, else why not (shown to the player).
+	 */
+	static FString StartPassengerTrip(APlayerController* pc, ACargoTubeStation* origin, ACargoTubeStation* destination);
+
+	/** The pod `character` rides in, or null. Any machine (reads the replicated passenger). */
+	static ACargoPod* FindRideOf(const ACharacter* character);
+
+	/** Server: ends the ride at once and steps the pioneer out at the destination (or the origin when unreachable). */
+	void EjectPassenger(const TCHAR* why);
+
+	bool IsPassengerPod() const { return mPassengerTrip; }
+	ACharacter* GetPassenger() const { return mPassenger; }
+	ACargoTubeStation* GetPassengerDestination() const { return mPassengerDestination; }
+	/** Seconds to arrival (< 0 unknown) and share of the route done (0..1); replicated for the rider's HUD. */
+	float GetPassengerEtaSeconds() const { return mPassengerEta; }
+	float GetPassengerProgress() const { return mPassengerProgress; }
+
+	/** Where a pioneer steps out of `station`: in front of its outer face on the ground, else on its roof. Server. */
+	static FTransform PassengerExitFor(const ACargoTubeStation* station, const AActor* ignore);
 
 	/** Mesh for the pod body. Set on the Blueprint (BP_CargoPod); swap here for the real model. */
 	UPROPERTY(EditDefaultsOnly, Category = "CargoTube")
@@ -306,4 +340,74 @@ private:
 	TWeakObjectPtr<ACargoTubeBuildable> mClientTube;
 	TWeakObjectPtr<ACargoTubeJunction> mClientJunction;
 	int8 mClientInPort = -1;
+
+	// ------------------------------------------------------------------ pioneer transport
+
+	/** True for a riding state (on the tubes), for lanes, sounds and replication. */
+	static bool IsRidingState(ECargoPodState s)
+	{
+		return s == ECargoPodState::ToSupplier || s == ECargoPodState::ToHome || s == ECargoPodState::PassengerRide;
+	}
+
+	/** Server: one tick of a passenger pod (it never runs the cargo logic). */
+	void TickPassenger(float dt);
+	/** Server: seats `character` (hidden, no collision, no movement, attached to the pod). */
+	void BoardPassenger(ACharacter* character);
+	/** Server: steps the pioneer out at `exit` and clears the passenger (replicated). */
+	void UnboardPassenger(const FTransform& exit);
+	/** Server: updates mPassengerEta / mPassengerProgress from the route left and the speed. */
+	void UpdatePassengerEta();
+
+	/** Every machine but a dedicated server: starts or ends the local view of a ride when the local pawn is (no longer) aboard. */
+	void UpdateLocalRider();
+	void BeginLocalRide(ACharacter* character);
+	void EndLocalRide(ACharacter* character);
+	/** Rider's machine: free look around the pod and a speed FOV kick on the chase camera. */
+	void TickRideCamera(float dt);
+
+	UFUNCTION()
+	void OnRep_Passenger();
+
+	UPROPERTY(Replicated)
+	bool mPassengerTrip = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Passenger)
+	TObjectPtr<ACharacter> mPassenger;
+
+	UPROPERTY(Replicated)
+	TObjectPtr<ACargoTubeStation> mPassengerDestination;
+
+	UPROPERTY(Replicated)
+	float mPassengerEta = -1.f;
+
+	UPROPERTY(Replicated)
+	float mPassengerProgress = 0.f;
+
+	/** Where the pioneer stepped out (set together with clearing mPassenger, so clients put their pawn there too). */
+	UPROPERTY(Replicated)
+	FVector_NetQuantize10 mPassengerExit = FVector::ZeroVector;
+
+	UPROPERTY(Replicated)
+	float mPassengerExitYaw = 0.f;
+
+	// Server.
+	TWeakObjectPtr<ACargoTubeStation> mPassengerOrigin;
+	float mPassengerRouteLength = 0.f;
+	float mPassengerClock = 0.f;
+	float mPassengerTimeout = 0.f;
+	/** Actors attached to the pioneer (equipment) we hid for the ride, shown again when they step out. */
+	TArray<TWeakObjectPtr<AActor>> mHiddenAttached;
+
+	// Rider's machine.
+	TWeakObjectPtr<ACharacter> mLocalRider;
+	FRotator mRideLookBase = FRotator::ZeroRotator;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USpringArmComponent> mRideArm;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UCameraComponent> mRideCamera;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UCargoPassengerHud> mRideHud;
 };

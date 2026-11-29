@@ -44,6 +44,18 @@ ICONS_ONLY = "--icons" in sys.argv
 RENDER = "--no-render" not in sys.argv and not ICONS_ONLY
 ICONS = os.path.join(REPO, "Art", "Icons", "Export")
 SAMPLES = int(os.environ.get("CT_SAMPLES", 96))
+# Tube segment look. D is the shipped look (picked 2026-11-30; the old dark ring every metre strobed on a
+# 16 m tube). CT_TUBE_STYLE=A|B|C|D renders another look into Previews/Variants/<style>/ and exports nothing,
+# so the shipped FBX and previews stay untouched.
+#   A old: dark 10 cm ring with bolts every metre, all glass
+#   B quiet rings: one thin steel ring per metre, no dark band, no bolts
+#   C sparse heavy rings: 4 m segment (preview only, the C++ constant is NOT changed) with one big ring each
+#   D panelled: opaque light panels top and bottom, glass window bands on both sides, thin window mullions
+SHIPPED_TUBE_STYLE = "D"
+VARIANT = os.environ.get("CT_TUBE_STYLE", "").upper()
+TUBE_STYLE = VARIANT or SHIPPED_TUBE_STYLE
+if VARIANT:
+    PREVIEWS = os.path.join(HERE, "Previews", "Variants", VARIANT)
 
 
 def constant(name):
@@ -63,6 +75,8 @@ def log(msg):
 # ---------------------------------------------------------------- sizes (metres)
 R = constant("OuterDiameterCm") / 200.0          # outermost radius (clearance)
 SEG_L = constant("MeshSegmentLengthCm") / 100.0  # spline mesh segment length
+if TUBE_STYLE == "C":
+    SEG_L = 4.0
 LANE_Y = constant("LaneOffsetCm") / 100.0        # lane centre off the axis
 POD_R = constant("PodDiameterCm") / 200.0        # pod body radius
 POD_L = constant("PodLengthCm") / 100.0          # pod length, nose to nose
@@ -886,8 +900,9 @@ SHAFT_HL, SHAFT_HW = POD_L / 2 + 0.5, POD_R + 0.45     # lift shaft inner half s
 def build_tube_segment(col):
     """Spline mesh. Origin at the tube axis at the segment start; runs +X for SEG_L (1 m: the pipe
     hologram's minimum length is half the mesh length). Everything repeats every segment, so the details
-    are sized to tile: one slim rib per metre, continuous wall rods and stringers. No deck: the
-    pods float in the open tube.
+    are sized to tile. Shipped look (TUBE_STYLE D): light panels top and bottom, glass window bands on
+    both sides with one thin mullion per metre, continuous wall rods and stringers. No deck: the pods
+    float in the open tube.
     Nothing has a face at x = 0 or x = SEG_L: the continuous parts are open-ended (they meet the next
     segment's open ends), and the rib sits mid-segment, so neighbouring segments never share a surface."""
     b = Builder("SM_CargoTube_Segment", bevel=0.012)
@@ -895,12 +910,36 @@ def build_tube_segment(col):
     X = axis_frame("X")                     # so a bent spline mesh follows the curve instead of a chord
     hw = 0.05   # half rib width: one 10 cm rib per segment, centred
     xm = SEG_L / 2
-    b.shell("X", GLASS_R, 0.0, SEG_L, "CT_Glass", nlen=nx, seg=96)   # one glass layer, no thickness
-    b.ring("X", R_IN + 0.08, R - 0.02, xm - hw, xm + hw, "CT_Steel_Dark", seg=96)
-    b.ring("X", R_IN - 0.03, R_IN + 0.08, xm - hw, xm + hw, "CT_Steel", seg=96)
-    for face, sign in ((xm - hw, -1), (xm + hw, 1)):
-        b.bolt_ring("X", (0, 0, 0), R - 0.1, 32, face, sign=sign, size=0.035, height=0.025,
-                    rot=(math.pi / 32 if sign < 0 else 0.0))
+    if TUBE_STYLE == "D":
+        win = math.radians(36)   # window bands +-36 deg round both sides; edges sit on the stringers at +-36
+        for a0 in (-win, math.pi - win):
+            b.shell("X", GLASS_R, 0.0, SEG_L, "CT_Glass", nlen=nx, seg=96, arc=(a0, a0 + 2 * win))
+        for a0 in (win, math.pi + win):   # panels: open-ended arc prisms, so no cap meets the next segment's
+            n = 32                          # (side faces sit under the +-36 deg stringers)
+            angs = [a0 + (math.pi - 2 * win) * k / n for k in range(n + 1)]
+            prof = [(GLASS_OUT * math.cos(a), GLASS_OUT * math.sin(a)) for a in angs]
+            prof += [(GLASS_IN * math.cos(a), GLASS_IN * math.sin(a)) for a in reversed(angs)]
+            b.prism("X", prof, 0.0, SEG_L, "CT_Paint_Light", nlen=nx, smooth=True, caps=False)
+        for a0 in (-win, math.pi - win):   # thin mullion in each window, carries the rod brackets
+            b.ring("X", R_IN - 0.03, R - 0.1, xm - 0.03, xm + 0.03, "CT_Steel", seg=96, arc=(a0, a0 + 2 * win))
+    else:
+        b.shell("X", GLASS_R, 0.0, SEG_L, "CT_Glass", nlen=nx, seg=96)   # one glass layer, no thickness
+    if TUBE_STYLE == "B":
+        b.ring("X", R_IN - 0.03, GLASS_OUT + 0.06, xm - 0.03, xm + 0.03, "CT_Steel", seg=96)
+    elif TUBE_STYLE == "C":
+        hw = 0.25   # one 50 cm ring per 4 m: dark core, orange collar, bolts both faces
+        b.ring("X", R_IN - 0.03, R_IN + 0.08, xm - hw, xm + hw, "CT_Steel", seg=96)
+        b.ring("X", R_IN + 0.08, R - 0.02, xm - hw, xm + hw, "CT_Steel_Dark", seg=96)
+        b.ring("X", R - 0.03, R + 0.12, xm - hw + 0.08, xm + hw - 0.08, "CT_Paint_Orange", seg=96)
+        for face, sign in ((xm - hw, -1), (xm + hw, 1)):
+            b.bolt_ring("X", (0, 0, 0), R - 0.1, 48, face, sign=sign, size=0.05, height=0.035,
+                        rot=(math.pi / 48 if sign < 0 else 0.0))
+    elif TUBE_STYLE == "A":
+        b.ring("X", R_IN + 0.08, R - 0.02, xm - hw, xm + hw, "CT_Steel_Dark", seg=96)
+        b.ring("X", R_IN - 0.03, R_IN + 0.08, xm - hw, xm + hw, "CT_Steel", seg=96)
+        for face, sign in ((xm - hw, -1), (xm + hw, 1)):
+            b.bolt_ring("X", (0, 0, 0), R - 0.1, 32, face, sign=sign, size=0.035, height=0.025,
+                        rot=(math.pi / 32 if sign < 0 else 0.0))
     for k in range(10):   # stringers (orange pair low on the sides); outer face 2 cm under the rib's crest
         a = TAU * k / 10
         mat = "CT_Paint_Orange" if k in (6, 9) else "CT_Steel"
@@ -911,7 +950,8 @@ def build_tube_segment(col):
     for a in (math.radians(84), math.radians(96)):   # cable conduits on top
         v, w = (GLASS_OUT + 0.07) * math.cos(a), (GLASS_OUT + 0.07) * math.sin(a)
         b.prism("X", [(v + px, w + py) for px, py in circle(0.07, 10)], 0.0, SEG_L, "CT_Steel_Dark", nlen=nx, caps=False)
-    b.box((xm - 0.06, -1.1, GLASS_OUT - 0.02), (xm + 0.06, 1.1, GLASS_OUT + 0.08), "CT_Steel_Dark")   # top 2 cm under the rib crest
+    if TUBE_STYLE in ("A", "C"):
+        b.box((xm - 0.06, -1.1, GLASS_OUT - 0.02), (xm + 0.06, 1.1, GLASS_OUT + 0.08), "CT_Steel_Dark")   # top 2 cm under the rib crest
     tube_inside(b, X, 0.0, SEG_L, nx, caps=False)
     tube_outer_rods(b, X, 0.0, SEG_L, nx, caps=False)
     rod_brackets(b, X, xm)   # one bracket set per segment, on the rib
@@ -2400,7 +2440,7 @@ manifest = {"units": "cm, UE axes (+X forward, +Z up)", "tube_outer_diameter_cm"
             "support_pole": "SM_CargoTube_SupportPole is 100 cm tall: scale Z to "
                             f"(tube centre height - {round(3.8 * SUP_S * 100 + 0.3 * SUP_S * 100, 1)} cm), base top at {round(0.3 * SUP_S * 100, 1)} cm",
             "meshes": {}}
-if not ICONS_ONLY:
+if not ICONS_ONLY and not VARIANT:
     for name, o in A.items():
         manifest["meshes"][name] = export(o)
     with open(os.path.join(EXPORT, "manifest.json"), "w", encoding="utf-8") as f:
@@ -2539,7 +2579,7 @@ if RENDER:
             if f.endswith(".png"):
                 os.remove(os.path.join(PREVIEWS, f))
     for col_, name, kw in shots:
-        if not only or only in name:
+        if not only or any(o and o in name for o in only.split(",")):
             shot(cam, col_, name, **kw)
 
 
