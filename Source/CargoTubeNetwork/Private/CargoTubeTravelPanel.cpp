@@ -744,7 +744,7 @@ void UCargoTubeTravelPanel::RefreshDestination()
 	{
 		mOriginName->SetText(FText::FromString(origin->GetStationName()));
 		mOriginDetail->SetText(!origin->IsLinkedToTube() ? LOCTEXT("OriginNoTube", "Not on a tube yet: link one to travel")
-			: !origin->HasStationPower() ? LOCTEXT("OriginNoPower", "No power: pods cannot leave")
+			: !origin->HasGridPower() ? LOCTEXT("OriginNoPower", "No power: pods cannot leave")
 			: LOCTEXT("OriginReady", "On the network, pods ready"));
 	}
 	const FEntry* e = FindEntry(mSelected.Get());

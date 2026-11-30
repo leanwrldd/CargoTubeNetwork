@@ -697,17 +697,21 @@ bool UCargoTubeStationDisplayComponent::UpdateVisibility()
 	using namespace CargoBoard;
 	const ACargoTubeStation* station = Cast<ACargoTubeStation>(GetOwner());
 	const APlayerController* pc = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
-	bool show = false;
+	bool show = false, facing = false, powered = false;
 	float dist = 0.f;
 	if (station && mScreen && mWidget && pc && pc->PlayerCameraManager)
 	{
 		const FVector toCamera = pc->PlayerCameraManager->GetCameraLocation() - GetComponentLocation();
 		dist = toCamera.Size();
-		// Only from in front, within range, and with power (a station without power has a dark screen).
-		show = dist < FarCm && FVector::DotProduct(GetForwardVector(), toCamera) > 0.f && station->HasStationPower();
+		facing = FVector::DotProduct(GetForwardVector(), toCamera) > 0.f;
+		powered = station->HasGridPower();
+		// Only from in front, within range, and on a live grid (a station without power has a dark screen).
+		show = dist < FarCm && facing && powered;
 	}
 	if (show != mScreenShown && mScreen)
 	{
+		UE_LOG(LogCargoTube, Log, TEXT("%s display %s (%.0f m, %s, %s)"), station ? *station->GetName() : TEXT("?"),
+			show ? TEXT("on") : TEXT("off"), dist / 100.f, facing ? TEXT("facing") : TEXT("behind"), powered ? TEXT("powered") : TEXT("no power"));
 		mScreenShown = show;
 		mScreen->SetVisibility(show);
 		mScreen->SetComponentTickEnabled(show);

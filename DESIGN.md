@@ -505,7 +505,11 @@ User ask: a second tab in the station window, like the train menu's map and stat
 carries the pioneer there.
 
 - **Tab.** `Widget_Window_DarkMode` gets two `mTabs` entries ("Cargo Tube Station", "Pioneer Transport", icon
-  `Map_Icon`). Clicks arrive on `OnTabButtonClicked(int32 ButtonIndex)` (signature read from the SML project with
+  `Map_Icon`), but that alone draws ONE full-width title tab (seen in game twice, live header dump 2026-11-30): the
+  window's `Widget_TabsContainer` only lays out several buttons when it is linked to a `Widget_SlidingTabs` page set,
+  and re-running `InitTabs` just rebuilds the single button. So `BuildHeaderTabs` collapses that button and adds two
+  vanilla `Widget_SlidingTabs_Button`s (240x36 each) to the container's `mContainer` canvas, with `SetTitle`, `SetIcon`,
+  `SetActive` and clicks on their inner `mButton`. Clicks arrive on `OnTabButtonClicked(int32 ButtonIndex)` (signature read from the SML project with
   `UCargoTubeDevLibrary`; checked again at runtime before binding). Second route: the window's `GetActiveTabIndex` is
   polled every frame and only changes are acted on. The two pages share the body in an overlay: `mCanvas` (station)
   and `UCargoTubeTravelPanel`. The player inventory beside the window is hidden on the transport tab.

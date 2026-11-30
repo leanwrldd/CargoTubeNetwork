@@ -13,6 +13,7 @@
 #include "FGFactoryConnectionComponent.h"
 #include "FGGameState.h"
 #include "FGInventoryComponent.h"
+#include "FGPowerCircuit.h"
 #include "FGPowerConnectionComponent.h"
 #include "FGPowerInfoComponent.h"
 #include "FGPipeConnectionComponent.h"
@@ -630,6 +631,15 @@ bool ACargoTubeStation::HasStationPower() const
 	if (const AFGGameState* gameState = GetWorld() ? GetWorld()->GetGameState<AFGGameState>() : nullptr; gameState && gameState->GetCheatNoPower())
 		return true;
 	return IsValid(mPowerInfo) && mPowerInfo->HasPower();
+}
+
+bool ACargoTubeStation::HasGridPower() const
+{
+	if (HasStationPower()) return true;
+	if (!IsValid(mPowerInfo) || !mPowerInfo->IsConnected() || mPowerInfo->IsFuseTriggered()) return false;
+	// Clients may not have the circuit object; wired with no blown fuse is enough there.
+	const UFGPowerCircuit* circuit = mPowerInfo->GetPowerCircuit();
+	return !circuit || circuit->HasPower();
 }
 
 void ACargoTubeStation::SyncTubePower()

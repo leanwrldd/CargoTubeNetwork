@@ -14,6 +14,7 @@
 #include "CargoTubeStationModule.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "FGCharacterMovementComponent.h"
 #include "FGCharacterPlayer.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -36,6 +37,27 @@ namespace
 	constexpr float ChasePitchDeg = -10.f;
 	constexpr float BaseFov = 88.f;
 	constexpr float SpeedFovKick = 18.f;
+	/** After stepping out: for this long, a pioneer moving faster than this is stopped (a launch, never a jump). */
+	constexpr float StepOutGuardSeconds = 1.f;
+	constexpr float StepOutMaxSpeedCm = 3000.f;
+
+	/**
+	 * Every velocity the pioneer's movement keeps, to zero. Satisfactory's movement keeps its own copy beside the
+	 * engine's (mBaseVelocity, "without external influence like conveyor belts"), which StopMovementImmediately leaves
+	 * alone. It is protected; reach it through reflection, as with mAllowDaisyChaining.
+	 */
+	void StopPioneer(UCharacterMovementComponent* movement)
+	{
+		if (!movement) return;
+		movement->StopMovementImmediately();
+		movement->ClearAccumulatedForces();
+		static const FStructProperty* baseVelocity = [] {
+			const FStructProperty* p = FindFProperty<FStructProperty>(UFGCharacterMovementComponent::StaticClass(), TEXT("mBaseVelocity"));
+			return p && p->Struct == TBaseStructure<FVector>::Get() ? p : nullptr;
+		}();
+		if (baseVelocity && movement->IsA<UFGCharacterMovementComponent>())
+			*baseVelocity->ContainerPtrToValuePtr<FVector>(movement) = FVector::ZeroVector;
+	}
 
 	/** Same as CargoPod.cpp: square to the station, facing whichever way of its X is closest to `forward`. */
 	FQuat FacingIn(const AActor* station, const FVector& forward)
@@ -78,7 +100,7 @@ FString ACargoPod::StartPassengerTrip(APlayerController* pc, ACargoTubeStation* 
 	if (FVector::Dist(character->GetActorLocation(), origin->GetActorLocation()) > BoardReachCm) return TEXT("Stand next to the station to depart.");
 	if (!origin->GetTube()) return TEXT("This station is not on a tube.");
 	if (!destination->GetTube()) return TEXT("The destination is not on a tube.");
-	if (!origin->HasStationPower()) return TEXT("This station has no power.");
+	if (!origin->HasGridPower()) return TEXT("This station has no power.");
 
 	TArray<FCargoTubeLeg> legs;
 	const float length = CargoTubeRouting::FindPath(origin->GetTube(), origin->GetTubeDistance(), destination->GetTube(), destination->GetTubeDistance(), &legs);
@@ -237,9 +259,10 @@ void ACargoPod::EjectPassenger(const TCHAR* why)
 void ACargoPod::BoardPassenger(ACharacter* character)
 {
 	mPassenger = character;
+	if (mSteppedOut == character) mSteppedOut.Reset();
 	if (UCharacterMovementComponent* movement = character->GetCharacterMovement())
 	{
-		movement->StopMovementImmediately();
+		StopPioneer(movement);
 		movement->DisableMovement();
 		// The client's pawn rides its own (smoothed) copy of the pod; never pull it back to the server's copy.
 		movement->bIgnoreClientMovementErrorChecksAndCorrection = true;
@@ -278,8 +301,9 @@ void ACargoPod::UnboardPassenger(const FTransform& exit)
 	if (UCharacterMovementComponent* movement = character->GetCharacterMovement())
 	{
 		movement->bIgnoreClientMovementErrorChecksAndCorrection = false;
-		movement->SetMovementMode(MOVE_Falling);   // lands on its own; walking from here
+		StopPioneer(movement);
 	}
+	BeginStepOut(character);   // movement stays off until next frame (mSteppedOut)
 	UE_LOG(LogCargoTube, Log, TEXT("%s: pioneer %s stepped out at %s"), *GetName(), *character->GetName(), *exit.GetLocation().ToString());
 	FlushNetDormancy();
 	UpdateLocalRider();   // host / single player: end the local view (also turns the pioneer to face away from the station)
@@ -398,7 +422,8 @@ void ACargoPod::EndLocalRide(ACharacter* character)
 			character->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
 			character->SetActorEnableCollision(true);
 			if (stepped) character->SetActorLocation(mPassengerExit, false, nullptr, ETeleportType::TeleportPhysics);
-			if (UCharacterMovementComponent* movement = character->GetCharacterMovement()) movement->SetMovementMode(MOVE_Falling);
+			StopPioneer(character->GetCharacterMovement());
+			BeginStepOut(character);   // as on the server: movement back on next frame
 		}
 		if (APlayerController* pc = Cast<APlayerController>(character->GetController()))
 		{
@@ -412,6 +437,47 @@ void ACargoPod::EndLocalRide(ACharacter* character)
 	mRideCamera = nullptr;
 	mRideArm = nullptr;
 	UE_LOG(LogCargoTube, Log, TEXT("%s: local ride view off"), *GetName());
+}
+
+void ACargoPod::BeginStepOut(ACharacter* character)
+{
+	mSteppedOut = character;
+	mSteppedOutFrame = GFrameCounter;
+	mSteppedOutClock = 0.f;
+	mSteppedOutMoving = false;
+}
+
+void ACargoPod::FinishStepOut()
+{
+	ACharacter* character = mSteppedOut.Get();
+	if (!character || mSteppedOutMoving) return;
+	mSteppedOutMoving = true;
+	mSteppedOutClock = 0.f;
+	if (character->GetAttachParentActor()) return;   // aboard again (another pod): not ours to wake
+	UCharacterMovementComponent* movement = character->GetCharacterMovement();
+	if (!movement) return;
+	if (movement->MovementMode == MOVE_None) movement->SetMovementMode(MOVE_Falling);   // lands on its own; walking from here
+	StopPioneer(movement);
+}
+
+void ACargoPod::TickStepOut(float dt)
+{
+	ACharacter* character = mSteppedOut.Get();
+	if (!character) return;
+	if (!mSteppedOutMoving)
+	{
+		if (GFrameCounter != mSteppedOutFrame) FinishStepOut();
+		return;
+	}
+	mSteppedOutClock += dt;
+	UCharacterMovementComponent* movement = character->GetCharacterMovement();
+	if (movement && movement->MovementMode != MOVE_None && movement->Velocity.SizeSquared() > FMath::Square(StepOutMaxSpeedCm))
+	{
+		UE_LOG(LogCargoTube, Warning, TEXT("%s: pioneer %s left the pod at %.0f m/s, stopped"), *GetName(), *character->GetName(),
+			movement->Velocity.Size() / 100.f);
+		StopPioneer(movement);
+	}
+	if (mSteppedOutClock >= StepOutGuardSeconds) mSteppedOut.Reset();
 }
 
 void ACargoPod::TickRideCamera(float dt)

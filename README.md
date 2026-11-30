@@ -3,11 +3,12 @@
 Beta Satisfactory 1.2 mod (SML ^3.12.0): dual-lane spline cargo tubes, junctions with
 path reservations, snap-on stackable station modules and self-propelled pods.
 
-Current state (0.2.0 beta): tubes, supports, tube-side stations with stackable modules, fluid stations,
-pods, supplier links, station UI, MAM research, and 4-way junctions. Tested in game in single player.
+Current state (0.4.0 beta): tubes, supports, tube-side and free-standing stations with stackable modules,
+fluid stations, pods, pioneer transport, station display boards, supplier links, station UI, MAM research,
+and 4-way junctions. Tested in game, mainly in single player.
 
 Known limits for the beta:
-- Multiplayer (host + clients) and dedicated servers are untested.
+- Multiplayer (host + clients) is not verified; dedicated servers are untested.
 - Conflicts with AdvancedFluidBuffer: saves with its tanks crash on load (that mod's 1.2 layout mismatch,
   not this mod; see DESIGN.md).
 

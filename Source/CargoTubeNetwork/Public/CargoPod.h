@@ -364,6 +364,11 @@ private:
 	void EndLocalRide(ACharacter* character);
 	/** Rider's machine: free look around the pod and a speed FOV kick on the chase camera. */
 	void TickRideCamera(float dt);
+	/** Server and rider's machine: a pioneer just put at the exit with movement still off. See mSteppedOut. */
+	void BeginStepOut(ACharacter* character);
+	void TickStepOut(float dt);
+	/** Movement back on (falling), at rest. Also called straight away when the pod goes before the next tick. */
+	void FinishStepOut();
 
 	UFUNCTION()
 	void OnRep_Passenger();
@@ -397,6 +402,18 @@ private:
 	float mPassengerTimeout = 0.f;
 	/** Actors attached to the pioneer (equipment) we hid for the ride, shown again when they step out. */
 	TArray<TWeakObjectPtr<AActor>> mHiddenAttached;
+
+	/**
+	 * Server and rider's machine: the pioneer who just stepped out, until they have settled. Moving the pawn from its
+	 * seat to the exit is a jump of several metres in one frame, and with movement switched on in that same frame the
+	 * pioneer left at ~300 m/s (one frame's worth of that jump; the engine's own movement does not do this, so it is
+	 * Satisfactory's or another mod's). So the pawn is put at the exit with movement still off, movement comes back a
+	 * frame later at rest, and for a moment after that any speed beyond a sane limit is taken away again.
+	 */
+	TWeakObjectPtr<ACharacter> mSteppedOut;
+	uint64 mSteppedOutFrame = 0;
+	float mSteppedOutClock = 0.f;
+	bool mSteppedOutMoving = false;
 
 	// Rider's machine.
 	TWeakObjectPtr<ACharacter> mLocalRider;

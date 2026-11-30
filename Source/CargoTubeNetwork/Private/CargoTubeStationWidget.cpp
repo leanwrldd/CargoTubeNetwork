@@ -91,6 +91,7 @@ namespace CargoTubeVanillaUI
 	const TCHAR* StandbyUnpressed = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/StandbyButtonUnpressed.StandbyButtonUnpressed");
 	const TCHAR* SlotFrame = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/WindowWidget/RectangleBackground_Rounded.RectangleBackground_Rounded");
 	const TCHAR* TabIcon = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/default_tab_icon.default_tab_icon");
+	const TCHAR* TabButton = TEXT("/Game/FactoryGame/Interface/UI/InGame/-Shared/Widget_SlidingTabs_Button.Widget_SlidingTabs_Button_C");
 	const TCHAR* TransportTabIcon = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/Map_Icon.Map_Icon");
 	const TCHAR* UseAction = TEXT("/Game/FactoryGame/Inputs/Player/Actions/IA_Use.IA_Use");
 }
@@ -905,7 +906,8 @@ void UCargoTubeStationWidget::BuildTree()
 		AfterConstruct([this, title]
 		{
 			if (!mWindow) return;
-			CallWith<FTextProperty>(mWindow, TEXT("SetTitle"), title);
+			// The title is already tab 0's text (mTabs), so no SetTitle.
+			BuildHeaderTabs();
 			CallWith<FBoolProperty>(mWindow, TEXT("SetInventoryVisibility"), true);
 		});
 		WidgetTree->RootWidget = mWindow;
@@ -1797,6 +1799,9 @@ void UCargoTubeStationWidget::HandleAction(const UCargoTubeUIAction& action)
 	case ECargoUIAction::Tab:
 		SetActiveTab(mActiveTab == action.Value ? 0 : action.Value);   // the fallback button toggles
 		return;
+	case ECargoUIAction::HeaderTab:
+		SetActiveTab(action.Value);
+		return;
 	case ECargoUIAction::Mode:
 		CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
 		SendConfigure(static_cast<ECargoStationMode>(action.Value), ShownItem(), ShownTarget());
@@ -2387,6 +2392,53 @@ void UCargoTubeStationWidget::OnWindowTabClicked(int32 ButtonIndex)
 	SetActiveTab(ButtonIndex);
 }
 
+void UCargoTubeStationWidget::BuildHeaderTabs()
+{
+	FObjectPropertyBase* containerProp = mWindow ? FindProp<FObjectPropertyBase>(mWindow, TEXT("Widget_TabsContainer")) : nullptr;
+	UUserWidget* container = containerProp ? Cast<UUserWidget>(containerProp->GetObjectPropertyValue_InContainer(mWindow)) : nullptr;
+	FObjectPropertyBase* canvasProp = container ? FindProp<FObjectPropertyBase>(container, TEXT("mContainer")) : nullptr;
+	UCanvasPanel* bar = canvasProp ? Cast<UCanvasPanel>(canvasProp->GetObjectPropertyValue_InContainer(container)) : nullptr;
+	UClass* buttonClass = LoadVanilla(CargoTubeVanillaUI::TabButton);
+	if (!bar || !buttonClass)
+	{
+		UE_LOG(LogCargoTube, Warning, TEXT("Station UI: no tab bar to put the header tabs in (container %s, bar %s)"),
+			container ? TEXT("found") : TEXT("missing"), bar ? TEXT("found") : TEXT("missing"));
+		return;
+	}
+	// The window's own single title button: hidden, ours replace it.
+	for (int32 i = 0; i < bar->GetChildrenCount(); ++i)
+		if (UWidget* child = bar->GetChildAt(i)) child->SetVisibility(ESlateVisibility::Collapsed);
+
+	const TPair<FText, const TCHAR*> tabs[] = {
+		{LOCTEXT("Title", "Cargo Tube Station"), CargoTubeVanillaUI::TabIcon},
+		{LOCTEXT("TransportTab", "Pioneer Transport"), CargoTubeVanillaUI::TransportTabIcon},
+	};
+	constexpr float TabWidth = 240.f;
+	constexpr float TabHeight = 36.f;
+	for (int32 i = 0; i < UE_ARRAY_COUNT(tabs); ++i)
+	{
+		UUserWidget* button = CreateWidget<UUserWidget>(this, buttonClass);
+		if (!button) continue;
+		UCanvasPanelSlot* slot = bar->AddChildToCanvas(button);
+		slot->SetAnchors(FAnchors(0.f, 0.f));
+		slot->SetAlignment(FVector2D::ZeroVector);
+		slot->SetPosition(FVector2D(i * TabWidth, 0.f));
+		slot->SetSize(FVector2D(TabWidth, TabHeight));
+		CallWith<FTextProperty>(button, TEXT("SetTitle"), tabs[i].Key);
+		if (UTexture2D* icon = LoadAsset<UTexture2D>(tabs[i].Value)) CallWithObject(button, TEXT("SetIcon"), icon);
+		BindClick(button, TEXT("mButton"), MakeAction(ECargoUIAction::HeaderTab, i));
+		mHeaderTabs.Add(button);
+	}
+	RefreshHeaderTabs();
+	UE_LOG(LogCargoTube, Log, TEXT("Station UI: header tabs built (%d)"), mHeaderTabs.Num());
+}
+
+void UCargoTubeStationWidget::RefreshHeaderTabs()
+{
+	for (int32 i = 0; i < mHeaderTabs.Num(); ++i)
+		if (mHeaderTabs[i]) CallWith<FBoolProperty>(mHeaderTabs[i], TEXT("SetActive"), i == mActiveTab);
+}
+
 void UCargoTubeStationWidget::SetActiveTab(int32 tab)
 {
 	tab = FMath::Clamp(tab, 0, 1);
@@ -2395,6 +2447,7 @@ void UCargoTubeStationWidget::SetActiveTab(int32 tab)
 	const bool transport = tab == 1;
 	mCanvas->SetVisibility(transport ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
 	mTravel->SetShown(transport);
+	RefreshHeaderTabs();
 	// The player inventory beside the window belongs to the station tab.
 	if (mWindow) CallWith<FBoolProperty>(mWindow, TEXT("SetInventoryVisibility"), !transport);
 	CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);

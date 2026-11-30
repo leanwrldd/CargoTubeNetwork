@@ -32,6 +32,8 @@ enum class ECargoUIAction : uint8
 	TargetFull,
 	/** Fallback window only (no vanilla tab header): switches to tab Value. */
 	Tab,
+	/** A header tab button: Value is the tab to show (never toggles). */
+	HeaderTab,
 };
 
 /** Click target for one button: vanilla buttons fire parameterless events, so each button gets its own proxy. */
@@ -143,6 +145,14 @@ private:
 	int32 mActiveTab = 0;
 	/** Last value read from the window's GetActiveTabIndex (polled as a second route; only changes are acted on). */
 	int32 mPolledTab = 0;
+	/**
+	 * Our own header tab buttons (vanilla Widget_SlidingTabs_Button), placed in the window's tab bar. The window only lays
+	 * out several tabs when its body is a Widget_SlidingTabs page set; without one it always makes a single full-width
+	 * title button (seen in game), so BuildHeaderTabs hides that button and adds these.
+	 */
+	void BuildHeaderTabs();
+	void RefreshHeaderTabs();
+	UPROPERTY(Transient) TArray<TObjectPtr<UUserWidget>> mHeaderTabs;
 	UPROPERTY(Transient) TObjectPtr<class UCargoTubeTravelPanel> mTravel;
 	TSharedPtr<class IInputProcessor> mInputProcessor;
 	TArray<TWeakObjectPtr<UUserWidget>> mPlayerGrids;

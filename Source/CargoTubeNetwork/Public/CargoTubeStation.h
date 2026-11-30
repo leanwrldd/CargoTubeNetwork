@@ -316,6 +316,12 @@ public:
 	/** True when the station may work: no power needed by the settings, or connected to a grid with power. */
 	bool HasStationPower() const;
 
+	/**
+	 * For the display board and pioneer trips: true while the station sits on a live grid, idle or not. HasStationPower alone is not
+	 * enough: an idle station draws 0 MW, and the power info then reports no power until a pod transfers.
+	 */
+	bool HasGridPower() const;
+
 	/** Power the station draws right now, in MW. */
 	float GetCurrentPowerDrawMW() const;
 

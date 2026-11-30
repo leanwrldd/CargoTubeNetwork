@@ -26,4 +26,8 @@ public:
 	/** "Type" of a property on `cls`, or empty. */
 	UFUNCTION(BlueprintCallable, Category = "CargoTube|Dev")
 	static FString DescribeProperty(UClass* cls, FName propertyName);
+
+	/** A widget Blueprint class's designer tree, one indented line per widget with its slot and key properties. */
+	UFUNCTION(BlueprintCallable, Category = "CargoTube|Dev")
+	static TArray<FString> DumpWidgetTree(UClass* cls);
 };

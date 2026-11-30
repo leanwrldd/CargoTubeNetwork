@@ -1,11 +1,7 @@
-Beta 0.3.0.
+Beta 0.4.0.
 
-- Free-standing stations: build a station on its own, raise it on legs (up to 20 m, in 1 m steps), then connect tubes to it
-- Hoverpack power along tubes: tubes carry their stations' power, so a hoverpack stays powered along the tube
-- Pods now rest at both ends of a trip (default 30 s), with a new MAM research line, Rest Time, that shortens it to 20 / 10 / 5 s
-- Taller tube supports (up to 100 m)
-- Request stations: a "Full" target that keeps the station topped up
-- Station UI shows the fluid module tank contents
-- Fix: tube end poles were built as vanilla pipe supports when ConstructionPreferences is installed
+- Pioneer Transport: a second tab in the station window with the game map, your tube network drawn on it and a searchable list of destinations. Pick a station and a pod carries you there
+- Rides have a chase camera with free look and a HUD showing destination, speed, arrival time and progress. `/ct eject` steps out early. The departing station needs power
+- Stations now have a departures and arrivals display board
 
-Tested in single player. Multiplayer and dedicated servers are untested.
+Tested mainly in single player. Multiplayer is not verified and dedicated servers are untested.

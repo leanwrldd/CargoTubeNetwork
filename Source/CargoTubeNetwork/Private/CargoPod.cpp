@@ -123,6 +123,7 @@ void ACargoPod::EndPlay(const EEndPlayReason::Type reason)
 		UnboardPassenger(at ? PassengerExitFor(at, mPassenger) : FTransform(FRotator(0.f, GetActorRotation().Yaw, 0.f), GetActorLocation()));
 	}
 	if (ACharacter* rider = mLocalRider.Get()) EndLocalRide(rider);
+	FinishStepOut();   // no tick left to turn movement back on
 	if (HasAuthority() && mHighlighted) RemoveAsRepresentation();
 	if (mTravelLoopPlaying) CargoTubeSound::PlayOn(this, CargoTubeSound::TravelLoopStop);
 	mTravelLoopPlaying = false;
@@ -344,6 +345,7 @@ void ACargoPod::Tick(float dt)
 	{
 		UpdateLocalRider();   // polls too: the pawn may replicate after the pod
 		TickRideCamera(dt);
+		TickStepOut(dt);
 	}
 	if (!HasAuthority())
 	{
