@@ -18,9 +18,14 @@ class UCargoTubeConnectionComponent;
  *   enter B without their bodies ever overlapping (GetReleaseDistance). -1 = the two paths never touch.
  * - Safety rule (CanEnter): a pod may pass the entry port only when every pod inside on a conflicting path is already
  *   past its release distance, and the exit tube has room for it. Pods inside never stop, so this never deadlocks.
- * - Flow: approaching pods book their path with their predicted arrival (Book). Each frame the junction plans entry
- *   times in arrival order (GetPlannedEntry); a pod whose slot is later than its arrival slows just enough to arrive on
- *   time instead of stopping. Misprediction only costs a stop at the port; the safety rule above still holds.
+ * - Flow: approaching pods book their path with their earliest possible arrival (Book), well ahead (pods accelerate
+ *   slowly, so a yield is cheap only when spread over a long approach). Each frame the junction plans entry times in
+ *   arrival order (GetPlannedEntry), the order following a pod that falls behind. A pod whose slot is no later than it
+ *   could arrive anyway is not slowed at all; otherwise it holds its speed or eases off just enough to arrive on time,
+ *   keeping as much speed through the port as it can. Misprediction only costs a stop at the port; the safety rule
+ *   above still holds.
+ * - Through the crossing pods keep a following distance to the pod ahead on their exit tube (GetExitFollowLimit), so
+ *   they never brake to a stop for a pod that will long have moved on.
  *
  * Plain AFGBuildable on purpose, like ACargoTubeStation: AFGBuildableFactory is 16 bytes bigger in game CL 520140
  * than in the SML 3.12.0 headers. The Blueprint (Build_CargoTubeJunction, Scripts/create_assets.py) adds the mesh.
@@ -111,13 +116,19 @@ public:
 	bool IsBookedBy(const class ACargoPod* pod) const;
 	/** Server: may `pod` pass the entry port onto in -> out right now (safety rule; exit room checked separately). */
 	bool CanEnter(const class ACargoPod* pod, int32 inPort, int32 outPort) const;
-	/** Server: the earliest world time `pod` should enter at, from this frame's plan. +inf when it cannot be planned. */
-	double GetPlannedEntry(const class ACargoPod* pod);
 	/**
-	 * Server: room for a pod entering at `speed` on the tube at `outPort`, in the lane leaving the junction (any tier):
-	 * no pod within JunctionExitRoomCm of the port that is slower than `speed` (a faster one only pulls away).
+	 * Server: the earliest world time `pod` should enter at, from this frame's plan. +inf when it cannot be planned.
+	 * `out_delay` gets how much later that is than the pod could arrive anyway (0 = the junction does not hold it up).
 	 */
-	bool HasExitRoom(int32 outPort, float speed) const;
+	double GetPlannedEntry(const class ACargoPod* pod, double* out_delay = nullptr);
+	/**
+	 * Server: speed cap that keeps a following distance (PodFollowGapCm, as on a tube) behind the pods in the lane leaving
+	 * through `outPort`, for a pod `distanceToExit` cm short of that port (approach + crossing, or what is left of the
+	 * crossing) braking at `decel`. Any tier counts. +inf when nothing is ahead.
+	 */
+	float GetExitFollowLimit(int32 outPort, float distanceToExit, float decel) const;
+	/** Server: safety rule at the entry port: a pod at `speed` can still keep its distance behind the exit lane. */
+	bool HasExitRoom(int32 inPort, int32 outPort, float speed, float decel) const;
 
 private:
 	friend class ACargoTubeJunctionBottom;
@@ -126,8 +137,10 @@ private:
 	{
 		TWeakObjectPtr<class ACargoPod> Pod;
 		int32 Path = 0;
-		double Key = 0.0;        // predicted arrival when first booked: the order pods are planned in (first come first served)
-		double Arrival = 0.0;    // predicted arrival now
+		double Key = 0.0;        // planning order: earliest arrival, only moved when it drifts JunctionReorderSeconds (see Book)
+		double OrderKey = 0.0;   // Key, made to rise along each entry port's queue (Plan): pods behind cannot go first
+		double Arrival = 0.0;    // earliest possible arrival now (full acceleration up to top speed)
+		float EntrySpeed = 0.f;  // speed at the port on that earliest arrival
 		float DistanceToEntry = 0.f;
 		float Speed = 0.f;
 		bool Unsteady = false;

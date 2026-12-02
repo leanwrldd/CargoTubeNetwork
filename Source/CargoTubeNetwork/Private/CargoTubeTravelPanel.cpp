@@ -3,6 +3,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "CargoPod.h"
 #include "CargoTubeBuildable.h"
+#include "CargoTubeConstants.h"
 #include "CargoTubeJunction.h"
 #include "CargoTubeMapOverlay.h"
 #include "CargoTubeNetwork.h"
@@ -11,6 +12,7 @@
 #include "CargoTubeSettings.h"
 #include "CargoTubeSound.h"
 #include "CargoTubeStation.h"
+#include "CargoTubeStationDirectory.h"
 #include "Components/Button.h"
 #include "Components/ButtonSlot.h"
 #include "Components/CanvasPanel.h"
@@ -32,6 +34,7 @@
 #include "FGMapFunctionLibrary.h"
 #include "FGMinimapCaptureActor.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Resources/FGItemDescriptor.h"
 #include "UI/FGInteractWidget.h"
 
 #define LOCTEXT_NAMESPACE "CargoTubeTravelPanel"
@@ -57,6 +60,7 @@ namespace
 	const FLinearColor Bright(1.f, 0.62f, 0.15f);
 	const FLinearColor Muted(0.5f, 0.5f, 0.5f);
 	const FLinearColor ErrorRed(0.9f, 0.25f, 0.2f);
+	const FLinearColor SupplierGreen(0.45f, 0.9f, 0.4f);   // as CargoMapStyle::Supplier
 
 	// Canvas: the station window's body (BPW_Drone_Port's 999 x 661).
 	constexpr float LeftWidth = 320.f;
@@ -67,6 +71,8 @@ namespace
 	constexpr float RouteSampleCm = 1000.f;
 	constexpr float BoardingSeconds = 0.9f;   // ACargoPod passenger boarding, for the ride estimate
 	constexpr float DefaultZoomShare = 0.35f;
+	/** How long a rename is shown before the directory must confirm it (it refreshes every second, sent at 2 Hz). */
+	constexpr double PendingNameSeconds = 8.0;
 
 	UClass* LoadWidgetClass(const TCHAR* path)
 	{
@@ -150,11 +156,23 @@ namespace
 	{
 		return cm >= 100000.f ? FString::Printf(TEXT("%.1f km"), cm / 100000.f) : FString::Printf(TEXT("%.0f m"), cm / 100.f);
 	}
+
+	/** An amount held by `station`: a plain count for a belt station, "12.5 m³" for a fluid station (as the station tab). */
+	FText Amount(const ACargoTubeStation* station, int32 units)
+	{
+		if (!station || !station->IsFluidStation()) return FText::AsNumber(units);
+		FNumberFormattingOptions format;
+		format.SetMaximumFractionalDigits(1);
+		return FText::Format(NSLOCTEXT("CargoTubeStationWidget", "CubicMetres", "{0} m³"), FText::AsNumber(units / 1000.f, &format));
+	}
 }
 
 void UCargoTubeTravelRowAction::Fire()
 {
-	if (UCargoTubeTravelPanel* owner = Owner.Get()) owner->Select(Station.Get(), true);
+	UCargoTubeTravelPanel* owner = Owner.Get();
+	if (!owner) return;
+	if (Automatic) owner->SelectAutomatic();
+	else owner->Select(Id, true);
 }
 
 // ------------------------------------------------------------------------------------------------ setup
@@ -164,6 +182,88 @@ void UCargoTubeTravelPanel::Setup(ACargoTubeStation* origin, UFGInteractWidget* 
 	mOrigin = origin;
 	mWindow = window;
 	mOnDeparted = MoveTemp(onDeparted);
+}
+
+void UCargoTubeTravelPanel::SetupLinking(TFunction<int32()> getLinkedId, TFunction<bool(int32)> link)
+{
+	mGetLinked = MoveTemp(getLinkedId);
+	mLink = MoveTemp(link);
+}
+
+const FCargoStationDirEntry* UCargoTubeTravelPanel::OriginEntry() const
+{
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(this);
+	return directory ? directory->Find(mOrigin.Get()) : nullptr;
+}
+
+int32 UCargoTubeTravelPanel::OriginId() const
+{
+	const FCargoStationDirEntry* e = OriginEntry();
+	return e ? e->Id : 0;
+}
+
+int32 UCargoTubeTravelPanel::LinkedSupplierId() const
+{
+	if (mGetLinked) return mGetLinked();
+	const FCargoStationDirEntry* e = OriginEntry();
+	return e ? e->LinkedSupplierId : 0;
+}
+
+int32 UCargoTubeTravelPanel::CurrentSupplierId() const
+{
+	const FCargoStationDirEntry* e = OriginEntry();
+	return e ? e->CurrentSupplierId : 0;
+}
+
+bool UCargoTubeTravelPanel::LocationOf(int32 id, FVector& out) const
+{
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(this);
+	const FCargoStationDirEntry* e = directory ? directory->Find(id) : nullptr;
+	if (e) out = e->Location;
+	return e != nullptr;
+}
+
+bool UCargoTubeTravelPanel::CanSupply(const FEntry& e) const
+{
+	const ACargoTubeStation* origin = mOrigin.Get();
+	return origin && e.Mode == ECargoStationMode::Supply && e.Fluid == origin->IsFluidStation();
+}
+
+bool UCargoTubeTravelPanel::IsActiveSupplier(int32 id) const
+{
+	const FCargoStationDirEntry* e = id != 0 ? OriginEntry() : nullptr;
+	return e && e->ActiveSupplierIds.Contains(id);
+}
+
+FText UCargoTubeTravelPanel::OriginStatus() const
+{
+	const ACargoTubeStation* origin = mOrigin.Get();
+	if (!origin) return FText::GetEmpty();
+	if (!origin->IsLinkedToTube()) return LOCTEXT("OriginNoTube", "Not on a tube yet: link one to travel");
+	if (!origin->HasGridPower()) return LOCTEXT("OriginNoPower", "No power: pods cannot leave");
+	// By Id and name from the directory: on a client a supplier may be too far away to have an actor.
+	const int32 linked = LinkedSupplierId();
+	if (linked) return FText::Format(LOCTEXT("OriginLinked", "Linked to {0}"), FText::FromString(ACargoTubeStationDirectory::NameOf(this, linked)));
+	if (origin->GetMode() != ECargoStationMode::Request) return LOCTEXT("OriginReady", "On the network, pods ready");
+	const FCargoStationDirEntry* self = OriginEntry();
+	const int32 fetching = self ? self->ActiveSupplierIds.Num() : 0;
+	if (fetching > 1) return FText::Format(LOCTEXT("OriginAutoMany", "Automatic, fetching from {0} stations"), FText::AsNumber(fetching));
+	const FString current = ACargoTubeStationDirectory::NameOf(this, fetching ? self->ActiveSupplierIds[0] : CurrentSupplierId());
+	return !current.IsEmpty() ? FText::Format(LOCTEXT("OriginAutoNow", "Automatic, fetching from {0}"), FText::FromString(current))
+		: LOCTEXT("OriginAutoNone", "Automatic, no supply station found yet");
+}
+
+FText UCargoTubeTravelPanel::StockFor(const FEntry& entry) const
+{
+	if (entry.Mode != ECargoStationMode::Supply) return LOCTEXT("NotSupplying", "not in Supply mode");
+	// A client only has the stations near it; a far supplier's inventory is not on this machine.
+	const ACargoTubeStation* supplier = entry.Station.Get();
+	if (!supplier) return FText::GetEmpty();
+	const ACargoTubeStation* origin = mOrigin.Get();
+	const TSubclassOf<UFGItemDescriptor> item = origin ? origin->GetItem() : nullptr;
+	if (item) return FText::Format(LOCTEXT("Holds", "holds {0} {1}"), Amount(supplier, supplier->GetStockOf(item)), UFGItemDescriptor::GetItemName(item));
+	if (supplier->IsFluidStation()) return FText::Format(LOCTEXT("HoldsFluid", "holds {0}"), Amount(supplier, supplier->GetStock()));
+	return FText::Format(LOCTEXT("HoldsAny", "holds {0} items"), FText::AsNumber(supplier->GetStock()));
 }
 
 TSharedRef<SWidget> UCargoTubeTravelPanel::RebuildWidget()
@@ -227,8 +327,8 @@ void UCargoTubeTravelPanel::BuildTree()
 	if (UClass* alt = LoadWidgetClass(CargoTravelUI::AltBackground)) place(WidgetTree->ConstructWidget<UUserWidget>(alt), 0.f, 0.f, LeftWidth, 661.f);
 
 	// ---- left column: header, departing-from card, search, destinations
-	place(MakeText(LOCTEXT("Header", "PIONEER TRANSPORT"), 11.f, Orange, TEXT("SemiBold")), 16.f, 14.f, 0.f, 0.f, 1, true);
-	place(MakeText(LOCTEXT("Sub", "Ride a pod to any station on this network."), 9.f, Muted), 16.f, 34.f, 0.f, 0.f, 1, true);
+	place(MakeText(LOCTEXT("StationsHeader", "STATIONS"), 11.f, Orange, TEXT("SemiBold")), 16.f, 14.f, 0.f, 0.f, 1, true);
+	place(MakeText(LOCTEXT("StationsSub", "Ride a pod, link a supplier, or click a name to rename."), 9.f, Muted), 16.f, 34.f, 0.f, 0.f, 1, true);
 
 	place(image(SlotBrush(FLinearColor(0.015f, 0.015f, 0.015f, 0.9f))), 12.f, 58.f, 296.f, 60.f, 1);
 	{
@@ -237,11 +337,12 @@ void UCargoTubeTravelPanel::BuildTree()
 		icon->SetDesiredSizeOverride(FVector2D(36.f, 36.f));
 		place(icon, 22.f, 70.f, 36.f, 36.f, 2);
 	}
-	place(MakeText(LOCTEXT("From", "DEPARTING FROM"), 8.f, Orange, TEXT("SemiBold")), 68.f, 64.f, 0.f, 0.f, 2, true);
-	mOriginName = MakeText(FText::GetEmpty(), 12.f, White);
-	mOriginName->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
-	mOriginName->SetClipping(EWidgetClipping::ClipToBounds);
-	place(mOriginName, 68.f, 76.f, 230.f, 20.f, 2);
+	place(MakeText(LOCTEXT("ThisStation", "THIS STATION"), 8.f, Orange, TEXT("SemiBold")), 68.f, 64.f, 0.f, 0.f, 2, true);
+	// The name is a field: click it to rename this station (as the Station Name field on the first tab).
+	place(image(SlotBrush(FLinearColor(1.f, 1.f, 1.f, 0.05f))), 64.f, 76.f, 238.f, 20.f, 2);
+	mOriginNameEdit = MakeNameEdit(12.f, LOCTEXT("RenameThisTip", "Click to rename this station"));
+	mOriginNameEdit->OnTextCommitted.AddDynamic(this, &UCargoTubeTravelPanel::OnOriginNameCommitted);
+	place(mOriginNameEdit, 68.f, 77.f, 230.f, 18.f, 3);
 	mOriginDetail = MakeText(FText::GetEmpty(), 9.f, Muted);
 	mOriginDetail->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
 	mOriginDetail->SetClipping(EWidgetClipping::ClipToBounds);
@@ -266,20 +367,38 @@ void UCargoTubeTravelPanel::BuildTree()
 	mSearch->OnTextChanged.AddDynamic(this, &UCargoTubeTravelPanel::OnSearchChanged);
 	place(searchField, 12.f, 128.f, 296.f, 30.f, 2);
 
-	mListHeader = MakeText(LOCTEXT("Destinations", "Destinations"), 10.f, White);
+	mListHeader = MakeText(LOCTEXT("StationsList", "Stations"), 10.f, White);
 	place(mListHeader, 16.f, 168.f, 0.f, 0.f, 2, true);
+	// The scroll content: the "Automatic" supplier row (kept when the station rows are rebuilt), then the rows.
+	UVerticalBox* listContent = WidgetTree->ConstructWidget<UVerticalBox>();
+	{
+		UTextBlock* name = nullptr;
+		UTextBlock* detail = nullptr;
+		UImage* rowIcon = nullptr;
+		UImage* bg = nullptr;
+		UButton* row = MakeRow(LoadObject<UTexture2D>(nullptr, CargoTravelUI::StationIcon), LOCTEXT("Automatic", "Automatic"), name, detail, rowIcon, bg);
+		mAutoAction = NewObject<UCargoTubeTravelRowAction>(this);
+		mAutoAction->Owner = this;
+		mAutoAction->Automatic = true;
+		row->OnClicked.AddDynamic(mAutoAction, &UCargoTubeTravelRowAction::Fire);
+		listContent->AddChildToVerticalBox(row)->SetPadding(FMargin(0.f, 0.f, 0.f, 2.f));
+		mAutoName = name;
+		mAutoDetail = detail;
+		mAutoBg = bg;
+	}
 	mList = WidgetTree->ConstructWidget<UVerticalBox>();
+	listContent->AddChildToVerticalBox(mList);
 	UWidget* scroll = nullptr;
 	if (UClass* scrollClass = LoadWidgetClass(CargoTravelUI::Scrollbox))
 	{
 		UUserWidget* vanilla = WidgetTree->ConstructWidget<UUserWidget>(scrollClass);
-		vanilla->SetContentForSlot(TEXT("mScrollableContent"), mList);
+		vanilla->SetContentForSlot(TEXT("mScrollableContent"), listContent);
 		scroll = vanilla;
 	}
 	else
 	{
 		UScrollBox* plain = WidgetTree->ConstructWidget<UScrollBox>();
-		plain->AddChild(mList);
+		plain->AddChild(listContent);
 		scroll = plain;
 	}
 	place(scroll, 8.f, 190.f, 304.f, 460.f, 2);
@@ -331,42 +450,60 @@ void UCargoTubeTravelPanel::BuildTree()
 		place(mZoomSlider, MapLeft + MapWidth - 140.f, MapTop + MapHeight - 31.f, 122.f, 20.f, 7);
 	}
 
-	// ---- bottom bar: destination and Depart
+	// ---- bottom bar: the picked station, Link and Depart
 	place(image(SlotBrush(FLinearColor(0.015f, 0.015f, 0.015f, 0.92f))), 330.f, 556.f, 657.f, 94.f, 1);
-	mDestLabel = MakeText(LOCTEXT("DestLabel", "DESTINATION"), 9.f, Orange, TEXT("SemiBold"));
+	constexpr float TextWidth = 336.f;
+	mDestLabel = MakeText(LOCTEXT("PickedLabel", "SELECTED"), 9.f, Orange, TEXT("SemiBold"));
 	place(mDestLabel, 348.f, 566.f, 0.f, 0.f, 2, true);
 	mDestName = MakeText(FText::GetEmpty(), 16.f, White);
 	mDestName->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
 	mDestName->SetClipping(EWidgetClipping::ClipToBounds);
-	place(mDestName, 348.f, 581.f, 440.f, 26.f, 2);
+	place(mDestName, 348.f, 581.f, TextWidth, 26.f, 2);
+	// A picked station's name is a field in mDestName's place: click it to rename that station, near or far.
+	mDestNameField = image(SlotBrush(FLinearColor(1.f, 1.f, 1.f, 0.05f)));
+	place(mDestNameField, 342.f, 580.f, TextWidth + 12.f, 28.f, 2);
+	mDestNameEdit = MakeNameEdit(16.f, LOCTEXT("RenamePickedTip", "Click to rename this station"));
+	mDestNameEdit->OnTextCommitted.AddDynamic(this, &UCargoTubeTravelPanel::OnDestNameCommitted);
+	place(mDestNameEdit, 348.f, 582.f, TextWidth, 26.f, 3);
 	mDestDetail = MakeText(FText::GetEmpty(), 10.f, FLinearColor(0.75f, 0.75f, 0.75f));
 	mDestDetail->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
 	mDestDetail->SetClipping(EWidgetClipping::ClipToBounds);
-	place(mDestDetail, 348.f, 609.f, 440.f, 18.f, 2);
+	place(mDestDetail, 348.f, 609.f, TextWidth, 18.f, 2);
 	mError = MakeText(FText::GetEmpty(), 9.f, ErrorRed);
 	mError->SetClipping(EWidgetClipping::ClipToBounds);
-	place(mError, 348.f, 628.f, 440.f, 16.f, 2);
+	place(mError, 348.f, 628.f, TextWidth, 16.f, 2);
 
-	mDepart = WidgetTree->ConstructWidget<UButton>();
+	// Link is the quieter button (grey until hovered), Depart the main one.
+	auto makeButton = [this](const FText& label, const FLinearColor& normal, const FLinearColor& hovered, UTextBlock*& outText)
 	{
-		FButtonStyle style = mDepart->GetStyle();
-		style.SetNormal(SlotBrush(Orange));
-		style.SetHovered(SlotBrush(Bright));
+		UButton* button = WidgetTree->ConstructWidget<UButton>();
+		FButtonStyle style = button->GetStyle();
+		style.SetNormal(SlotBrush(normal));
+		style.SetHovered(SlotBrush(hovered));
 		style.SetPressed(SlotBrush(FLinearColor(0.55f, 0.2f, 0.03f)));
 		style.SetDisabled(SlotBrush(FLinearColor(0.12f, 0.12f, 0.12f)));
 		style.SetNormalPadding(FMargin(8.f));
 		style.SetPressedPadding(FMargin(8.f, 10.f, 8.f, 6.f));
-		mDepart->SetStyle(style);
-		mDepartText = MakeText(LOCTEXT("Depart", "DEPART"), 16.f, White, TEXT("SemiBold"));
-		mDepartText->SetJustification(ETextJustify::Center);
-		if (UButtonSlot* content = Cast<UButtonSlot>(mDepart->SetContent(mDepartText)))
+		button->SetStyle(style);
+		outText = MakeText(label, 15.f, White, TEXT("SemiBold"));
+		outText->SetJustification(ETextJustify::Center);
+		if (UButtonSlot* content = Cast<UButtonSlot>(button->SetContent(outText)))
 		{
 			content->SetHorizontalAlignment(HAlign_Center);
 			content->SetVerticalAlignment(VAlign_Center);
 		}
-		mDepart->OnClicked.AddDynamic(this, &UCargoTubeTravelPanel::OnDepartClicked);
-	}
-	place(mDepart, 806.f, 568.f, 168.f, 70.f, 2);
+		return button;
+	};
+	UTextBlock* linkText = nullptr;
+	UTextBlock* departText = nullptr;
+	mLinkButton = makeButton(LOCTEXT("Link", "LINK"), FLinearColor(0.22f, 0.22f, 0.22f), Orange, linkText);
+	mLinkText = linkText;
+	mLinkButton->OnClicked.AddDynamic(this, &UCargoTubeTravelPanel::OnLinkClicked);
+	place(mLinkButton, 694.f, 568.f, 136.f, 70.f, 2);
+	mDepart = makeButton(LOCTEXT("Depart", "DEPART"), Orange, Bright, departText);
+	mDepartText = departText;
+	mDepart->OnClicked.AddDynamic(this, &UCargoTubeTravelPanel::OnDepartClicked);
+	place(mDepart, 838.f, 568.f, 136.f, 70.f, 2);
 
 	RefreshDestination();
 }
@@ -424,9 +561,9 @@ bool UCargoTubeTravelPanel::ToMap(const FVector& world, FVector2D& out) const
 	return true;
 }
 
-void UCargoTubeTravelPanel::CentreOn(const ACargoTubeStation* station)
+void UCargoTubeTravelPanel::CentreOn(const FVector& location)
 {
-	if (mMap && station) CallWithVector(mMap, TEXT("ScrollToWorldPosition"), station->GetActorLocation());
+	if (mMap) CallWithVector(mMap, TEXT("ScrollToWorldPosition"), location);
 }
 
 void UCargoTubeTravelPanel::OnZoomSlider(float value)
@@ -447,7 +584,13 @@ void UCargoTubeTravelPanel::SetShown(bool shown)
 	if (shown)
 	{
 		// The search box sets its own preview text in Construct; ours goes in after that.
-		if (UUserWidget* box = mSearchBox.Get()) CallWithText(box, TEXT("SetPreviewText"), LOCTEXT("SearchHint", "Search stations"));
+		if (UUserWidget* box = mSearchBox.Get())
+			CallWithText(box, TEXT("SetPreviewText"), LOCTEXT("SearchHint", "Search stations"));
+		// Open on the station's supplier choice: the linked one, Automatic for a request station, else nothing.
+		const ACargoTubeStation* origin = mOrigin.Get();
+		mSelectedId = LinkedSupplierId();
+		mAutoSelected = mSelectedId == 0 && origin && origin->GetMode() == ECargoStationMode::Request;
+		if (mError) mError->SetText(FText::GetEmpty());
 		BuildMap();
 		if (mMap && !mListening)
 		{
@@ -513,46 +656,59 @@ void UCargoTubeTravelPanel::RebuildTubeLines()
 void UCargoTubeTravelPanel::RebuildEntries()
 {
 	ACargoTubeStation* origin = mOrigin.Get();
-	UWorld* world = GetWorld();
-	if (!origin || !world) return;
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(this);
+	if (!origin || !directory) return;
 	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(origin);
+	// Every other station. Ride times are for a passenger pod (Depart), boarding included.
+	const int32 linked = LinkedSupplierId();
+	const float speedScale = CargoTube::PassengerSpeedScale;
+	const float boarding = BoardingSeconds;
+	const FCargoStationDirEntry* self = OriginEntry();
+	const TArray<int32> active = self ? self->ActiveSupplierIds : TArray<int32>();
+	// From the directory, not TActorIterator: a client only has the stations near its player (47 in a save showed 15).
+	const TArray<FCargoStationDirEntry> listed = directory->GetEntries();
+	const int32 originId = OriginId();
 	TArray<FEntry> fresh;
-	for (TActorIterator<ACargoTubeStation> it(world); it; ++it)
+	for (const FCargoStationDirEntry& d : listed)
 	{
-		ACargoTubeStation* station = *it;
-		if (station == origin || !IsValid(station)) continue;
+		ACargoTubeStation* station = IsValid(d.Station) ? d.Station.Get() : nullptr;
+		if ((originId != 0 && d.Id == originId) || (station && station == origin)) continue;
 		FEntry& e = fresh.AddDefaulted_GetRef();
+		e.Id = d.Id;
 		e.Station = station;
-		e.Name = station->GetStationName();
-		ToMap(station->GetActorLocation(), e.MapPos);
-		e.StraightCm = FVector::Dist(origin->GetActorLocation(), station->GetActorLocation());
+		e.Name = ShownName(d.Id, d.Name);
+		e.Location = d.Location;
+		e.Mode = d.Mode;
+		e.Fluid = d.Fluid;
+		ToMap(e.Location, e.MapPos);
+		e.StraightCm = FVector::Dist(origin->GetActorLocation(), e.Location);
 		// Routes need the tube links, which only the server has (single player and the host see them).
-		if (origin->GetTube() && station->GetTube())
+		if (station && origin->GetTube() && station->GetTube())
 		{
 			TArray<FCargoTubeLeg> legs;
 			e.RouteKnown = true;
 			e.RouteCm = CargoTubeRouting::FindPath(origin->GetTube(), origin->GetTubeDistance(), station->GetTube(), station->GetTubeDistance(), &legs);
 			if (e.RouteCm >= 0.f && legs.Num())
 			{
-				e.RideSeconds = ACargoPod::EstimateTravelSeconds(origin, legs) + settings.PodDockSeconds * 2.f + BoardingSeconds;
+				e.RideSeconds = ACargoPod::EstimateTravelSeconds(origin, legs, speedScale) + settings.PodDockSeconds * 2.f + boarding;
 				for (const FCargoTubeLeg& leg : legs)
 				{
 					const int32 steps = FMath::Clamp(FMath::CeilToInt(leg.Length() / RouteSampleCm), 1, 300);
 					for (int32 i = 0; i <= steps; ++i)
 					{
-						const float d = FMath::Lerp(leg.From, leg.To, static_cast<float>(i) / steps);
+						const float along = FMath::Lerp(leg.From, leg.To, static_cast<float>(i) / steps);
 						FVector location, direction;
 						if (leg.IsJunction())
 						{
 							const ACargoTubeJunction* junction = leg.Junction.Get();
 							if (!junction) continue;
-							junction->GetCrossingPoint(leg.InPort, leg.OutPort, d, location, direction);
+							junction->GetCrossingPoint(leg.InPort, leg.OutPort, along, location, direction);
 						}
 						else
 						{
 							const ACargoTubeBuildable* tube = leg.Tube.Get();
 							if (!tube) continue;
-							tube->GetPointAtDistance(d, location, direction);
+							tube->GetPointAtDistance(along, location, direction);
 						}
 						FVector2D n;
 						if (ToMap(location, n) && (e.RoutePoints.IsEmpty() || !e.RoutePoints.Last().Equals(n, 1e-7))) e.RoutePoints.Add(n);
@@ -565,10 +721,11 @@ void UCargoTubeTravelPanel::RebuildEntries()
 			}
 		}
 	}
-	// Reachable first by route length, then not known (clients) by distance, unreachable last.
-	fresh.Sort([](const FEntry& a, const FEntry& b)
+	// The suppliers in use (linked, or Automatic's current picks) on top, so they are seen first. Then reachable by route
+	// length, then not known (clients) by distance, unreachable last.
+	fresh.Sort([&active, linked](const FEntry& a, const FEntry& b)
 	{
-		auto rank = [](const FEntry& e) { return !e.RouteKnown ? 1 : e.RouteCm >= 0.f ? 0 : 2; };
+		auto rank = [&](const FEntry& e) { return e.Id == linked || active.Contains(e.Id) ? 0 : !e.RouteKnown ? 2 : e.RouteCm >= 0.f ? 1 : 3; };
 		if (rank(a) != rank(b)) return rank(a) < rank(b);
 		const float da = a.RouteKnown && a.RouteCm >= 0.f ? a.RouteCm : a.StraightCm;
 		const float db = b.RouteKnown && b.RouteCm >= 0.f ? b.RouteCm : b.StraightCm;
@@ -577,7 +734,7 @@ void UCargoTubeTravelPanel::RebuildEntries()
 
 	// Rebuild the rows only when the set or order of stations changed; otherwise keep them and update their texts.
 	bool same = fresh.Num() == mEntries.Num();
-	for (int32 i = 0; same && i < fresh.Num(); ++i) same = fresh[i].Station == mEntries[i].Station && fresh[i].Name == mEntries[i].Name;
+	for (int32 i = 0; same && i < fresh.Num(); ++i) same = fresh[i].Id == mEntries[i].Id && fresh[i].Name == mEntries[i].Name;
 	if (same)
 	{
 		for (int32 i = 0; i < fresh.Num(); ++i)
@@ -596,14 +753,15 @@ void UCargoTubeTravelPanel::RebuildEntries()
 		mEntries = MoveTemp(fresh);
 		RebuildList();
 	}
-	if (mSelected.IsValid() && !FindEntry(mSelected.Get())) mSelected = nullptr;
+	if (mSelectedId != 0 && !FindEntry(mSelectedId)) mSelectedId = 0;   // a selected station that went away
 	RefreshDestination();
 }
 
-const UCargoTubeTravelPanel::FEntry* UCargoTubeTravelPanel::FindEntry(const ACargoTubeStation* station) const
+const UCargoTubeTravelPanel::FEntry* UCargoTubeTravelPanel::FindEntry(int32 id) const
 {
+	if (id == 0) return nullptr;
 	for (const FEntry& e : mEntries)
-		if (e.Station.Get() == station) return &e;
+		if (e.Id == id) return &e;
 	return nullptr;
 }
 
@@ -616,6 +774,20 @@ FText UCargoTubeTravelPanel::DetailFor(const FEntry& e) const
 	return FText::FromString(FString::Printf(TEXT("%s away"), *Distance(e.StraightCm)));
 }
 
+FText UCargoTubeTravelPanel::RowDetail(const FEntry& e) const
+{
+	if (!CanSupply(e) && e.Id != LinkedSupplierId()) return DetailFor(e);
+	// Suppliers: short distance (the stock needs the room), what they hold, and whether this station uses them.
+	TArray<FString> parts;
+	if (e.Id == LinkedSupplierId()) parts.Add(LOCTEXT("TagLinked", "Linked").ToString());
+	else if (IsActiveSupplier(e.Id)) parts.Add(LOCTEXT("TagFetching", "Fetching from").ToString());
+	parts.Add(e.RouteKnown && e.RouteCm < 0.f ? LOCTEXT("NoRouteShort", "No tube route").ToString()
+		: e.RouteKnown ? Distance(e.RouteCm) : FString::Printf(TEXT("%s away"), *Distance(e.StraightCm)));
+	const FText stock = StockFor(e);
+	if (!stock.IsEmpty()) parts.Add(stock.ToString());
+	return FText::FromString(FString::Join(parts, TEXT("  -  ")));
+}
+
 // ------------------------------------------------------------------------------------------------ list
 
 void UCargoTubeTravelPanel::RebuildList()
@@ -625,61 +797,15 @@ void UCargoTubeTravelPanel::RebuildList()
 	UTexture2D* icon = LoadObject<UTexture2D>(nullptr, CargoTravelUI::StationIcon);
 	for (FEntry& e : mEntries)
 	{
-		UButton* button = WidgetTree->ConstructWidget<UButton>();
-		FButtonStyle style = button->GetStyle();
-		auto tint = [](float alpha)
-		{
-			FSlateBrush b;
-			b.DrawAs = ESlateBrushDrawType::Image;
-			b.TintColor = FSlateColor(FLinearColor(1.f, 1.f, 1.f, alpha));
-			return b;
-		};
-		style.SetNormal(tint(0.f));
-		style.SetHovered(tint(0.06f));
-		style.SetPressed(tint(0.12f));
-		style.SetNormalPadding(FMargin(0.f));
-		style.SetPressedPadding(FMargin(0.f));
-		button->SetStyle(style);
-
-		UOverlay* overlay = WidgetTree->ConstructWidget<UOverlay>();
-		UImage* bg = WidgetTree->ConstructWidget<UImage>();
-		bg->SetBrush(SlotBrush(FLinearColor(Orange.R, Orange.G, Orange.B, 0.f)));
-		bg->SetVisibility(ESlateVisibility::HitTestInvisible);
-		UOverlaySlot* bgSlot = overlay->AddChildToOverlay(bg);
-		bgSlot->SetHorizontalAlignment(HAlign_Fill);
-		bgSlot->SetVerticalAlignment(VAlign_Fill);
-
-		UHorizontalBox* box = WidgetTree->ConstructWidget<UHorizontalBox>();
-		UImage* rowIcon = WidgetTree->ConstructWidget<UImage>();
-		if (icon) rowIcon->SetBrushFromTexture(icon, false);
-		rowIcon->SetDesiredSizeOverride(FVector2D(28.f, 28.f));
-		UHorizontalBoxSlot* iconSlot = box->AddChildToHorizontalBox(rowIcon);
-		iconSlot->SetVerticalAlignment(VAlign_Center);
-		iconSlot->SetPadding(FMargin(6.f, 0.f, 10.f, 0.f));
-		UVerticalBox* texts = WidgetTree->ConstructWidget<UVerticalBox>();
-		UTextBlock* name = MakeText(FText::FromString(e.Name), 11.f, White);
-		name->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
-		name->SetClipping(EWidgetClipping::ClipToBounds);
-		texts->AddChildToVerticalBox(name);
-		UTextBlock* detail = MakeText(DetailFor(e), 9.f, Muted);
-		detail->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
-		detail->SetClipping(EWidgetClipping::ClipToBounds);
-		texts->AddChildToVerticalBox(detail);
-		UHorizontalBoxSlot* textSlot = box->AddChildToHorizontalBox(texts);
-		textSlot->SetVerticalAlignment(VAlign_Center);
-		textSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-		UOverlaySlot* boxSlot = overlay->AddChildToOverlay(box);
-		boxSlot->SetHorizontalAlignment(HAlign_Fill);
-		boxSlot->SetPadding(FMargin(2.f, 6.f));
-		if (UButtonSlot* content = Cast<UButtonSlot>(button->SetContent(overlay)))
-		{
-			content->SetHorizontalAlignment(HAlign_Fill);
-			content->SetVerticalAlignment(VAlign_Fill);
-		}
+		UTextBlock* name = nullptr;
+		UTextBlock* detail = nullptr;
+		UImage* rowIcon = nullptr;
+		UImage* bg = nullptr;
+		UButton* button = MakeRow(icon, FText::FromString(e.Name), name, detail, rowIcon, bg);
 
 		UCargoTubeTravelRowAction* action = NewObject<UCargoTubeTravelRowAction>(this);
 		action->Owner = this;
-		action->Station = e.Station;
+		action->Id = e.Id;
 		mRowActions.Add(action);
 		button->OnClicked.AddDynamic(action, &UCargoTubeTravelRowAction::Fire);
 
@@ -693,6 +819,66 @@ void UCargoTubeTravelPanel::RebuildList()
 	RefreshRows();
 }
 
+UButton* UCargoTubeTravelPanel::MakeRow(UTexture2D* icon, const FText& nameText, UTextBlock*& outName, UTextBlock*& outDetail, UImage*& outIcon, UImage*& outBg)
+{
+	UButton* button = WidgetTree->ConstructWidget<UButton>();
+	FButtonStyle style = button->GetStyle();
+	auto tint = [](float alpha)
+	{
+		FSlateBrush b;
+		b.DrawAs = ESlateBrushDrawType::Image;
+		b.TintColor = FSlateColor(FLinearColor(1.f, 1.f, 1.f, alpha));
+		return b;
+	};
+	style.SetNormal(tint(0.f));
+	style.SetHovered(tint(0.06f));
+	style.SetPressed(tint(0.12f));
+	style.SetNormalPadding(FMargin(0.f));
+	style.SetPressedPadding(FMargin(0.f));
+	button->SetStyle(style);
+
+	UOverlay* overlay = WidgetTree->ConstructWidget<UOverlay>();
+	UImage* bg = WidgetTree->ConstructWidget<UImage>();
+	bg->SetBrush(SlotBrush(FLinearColor(Orange.R, Orange.G, Orange.B, 0.f)));
+	bg->SetVisibility(ESlateVisibility::HitTestInvisible);
+	UOverlaySlot* bgSlot = overlay->AddChildToOverlay(bg);
+	bgSlot->SetHorizontalAlignment(HAlign_Fill);
+	bgSlot->SetVerticalAlignment(VAlign_Fill);
+
+	UHorizontalBox* box = WidgetTree->ConstructWidget<UHorizontalBox>();
+	UImage* rowIcon = WidgetTree->ConstructWidget<UImage>();
+	if (icon) rowIcon->SetBrushFromTexture(icon, false);
+	rowIcon->SetDesiredSizeOverride(FVector2D(28.f, 28.f));
+	UHorizontalBoxSlot* iconSlot = box->AddChildToHorizontalBox(rowIcon);
+	iconSlot->SetVerticalAlignment(VAlign_Center);
+	iconSlot->SetPadding(FMargin(6.f, 0.f, 10.f, 0.f));
+	UVerticalBox* texts = WidgetTree->ConstructWidget<UVerticalBox>();
+	UTextBlock* name = MakeText(nameText, 11.f, White);
+	name->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+	name->SetClipping(EWidgetClipping::ClipToBounds);
+	texts->AddChildToVerticalBox(name);
+	UTextBlock* detail = MakeText(FText::GetEmpty(), 9.f, Muted);
+	detail->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+	detail->SetClipping(EWidgetClipping::ClipToBounds);
+	texts->AddChildToVerticalBox(detail);
+	UHorizontalBoxSlot* textSlot = box->AddChildToHorizontalBox(texts);
+	textSlot->SetVerticalAlignment(VAlign_Center);
+	textSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+	UOverlaySlot* boxSlot = overlay->AddChildToOverlay(box);
+	boxSlot->SetHorizontalAlignment(HAlign_Fill);
+	boxSlot->SetPadding(FMargin(2.f, 6.f));
+	if (UButtonSlot* content = Cast<UButtonSlot>(button->SetContent(overlay)))
+	{
+		content->SetHorizontalAlignment(HAlign_Fill);
+		content->SetVerticalAlignment(VAlign_Fill);
+	}
+	outName = name;
+	outDetail = detail;
+	outIcon = rowIcon;
+	outBg = bg;
+	return button;
+}
+
 void UCargoTubeTravelPanel::RefreshRows()
 {
 	int32 shown = 0, reachable = 0;
@@ -703,18 +889,36 @@ void UCargoTubeTravelPanel::RefreshRows()
 		shown += match ? 1 : 0;
 		const bool noRoute = e.RouteKnown && e.RouteCm < 0.f;
 		reachable += noRoute ? 0 : 1;
-		const bool selected = e.Station == mSelected;
+		const bool selected = e.Id != 0 && e.Id == mSelectedId;
+		const bool supplying = e.Id == LinkedSupplierId() || IsActiveSupplier(e.Id);
 		if (UTextBlock* t = e.NameText.Get())
 		{
 			t->SetText(FText::FromString(e.Name));
-			t->SetColorAndOpacity(FSlateColor(selected ? Bright : noRoute ? Muted : White));
+			t->SetColorAndOpacity(FSlateColor(selected ? Bright : supplying ? SupplierGreen : noRoute ? Muted : White));
 		}
-		if (UTextBlock* t = e.DetailText.Get()) t->SetText(DetailFor(e));
+		if (UTextBlock* t = e.DetailText.Get()) t->SetText(RowDetail(e));
 		if (UImage* i = e.RowIcon.Get()) i->SetColorAndOpacity(noRoute ? FLinearColor(1.f, 1.f, 1.f, 0.35f) : FLinearColor::White);
 		if (UImage* bg = e.RowBg.Get()) bg->SetColorAndOpacity(FLinearColor(1.f, 1.f, 1.f, selected ? 0.22f : 0.f));
 	}
+	if (UTextBlock* t = mAutoName.Get())
+	{
+		t->SetText(LinkedSupplierId() == 0 ? LOCTEXT("AutomaticActive", "Automatic supplier  (active)") : LOCTEXT("AutomaticRow", "Automatic supplier"));
+		t->SetColorAndOpacity(FSlateColor(mAutoSelected ? Bright : White));
+	}
+	if (UImage* bg = mAutoBg.Get()) bg->SetColorAndOpacity(FLinearColor(1.f, 1.f, 1.f, mAutoSelected ? 0.22f : 0.f));
+	if (UTextBlock* t = mAutoDetail.Get())
+	{
+		// While Automatic is in use: who it fetches from right now.
+		TArray<FString> names;
+		if (LinkedSupplierId() == 0)
+			if (const FCargoStationDirEntry* self = OriginEntry())
+				for (const int32 id : self->ActiveSupplierIds)
+					if (FString name = ACargoTubeStationDirectory::NameOf(this, id); !name.IsEmpty()) names.Add(MoveTemp(name));
+		t->SetText(!names.IsEmpty() ? FText::Format(LOCTEXT("AutoNow", "Fetching from {0}"), FText::FromString(FString::Join(names, TEXT(", "))))
+			: LOCTEXT("AutoDetail", "Nearest supply station with the item"));
+	}
 	mListHeader->SetText(mEntries.IsEmpty() ? LOCTEXT("NoStations", "No other stations yet")
-		: FText::Format(LOCTEXT("DestCount", "Destinations ({0})"), FText::AsNumber(shown)));
+		: FText::Format(LOCTEXT("StationCount", "Stations ({0})"), FText::AsNumber(shown)));
 }
 
 void UCargoTubeTravelPanel::OnSearchChanged(const FText& text)
@@ -725,15 +929,32 @@ void UCargoTubeTravelPanel::OnSearchChanged(const FText& text)
 
 // ------------------------------------------------------------------------------------------------ selection and depart
 
-void UCargoTubeTravelPanel::Select(ACargoTubeStation* station, bool centreMap)
+void UCargoTubeTravelPanel::Select(int32 id, bool centreMap)
 {
-	if (station == mOrigin.Get()) return;
-	if (station != mSelected.Get()) CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
-	mSelected = station;
+	if (id != 0 && id == OriginId()) return;
+	if (!FindEntry(id)) id = 0;   // a row whose station was dismantled since
+	if (id != mSelectedId || mAutoSelected) CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
+	mSelectedId = id;
+	mAutoSelected = false;
 	mError->SetText(FText::GetEmpty());
 	RefreshRows();
 	RefreshDestination();
-	if (centreMap) CentreOn(station);
+	if (const FEntry* e = centreMap ? FindEntry(id) : nullptr) CentreOn(e->Location);
+}
+
+void UCargoTubeTravelPanel::SelectAutomatic()
+{
+	if (!mAutoSelected) CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
+	mAutoSelected = true;
+	mSelectedId = 0;
+	mError->SetText(FText::GetEmpty());
+	RefreshRows();
+	RefreshDestination();
+	// Show where Automatic fetches from right now, if anywhere.
+	const FCargoStationDirEntry* self = OriginEntry();
+	FVector at;
+	if (LocationOf(self && self->ActiveSupplierIds.Num() ? self->ActiveSupplierIds[0] : CurrentSupplierId(), at)) CentreOn(at);
+	else if (const ACargoTubeStation* origin = mOrigin.Get()) CentreOn(origin->GetActorLocation());
 }
 
 void UCargoTubeTravelPanel::RefreshDestination()
@@ -742,32 +963,79 @@ void UCargoTubeTravelPanel::RefreshDestination()
 	const ACargoTubeStation* origin = mOrigin.Get();
 	if (origin)
 	{
-		mOriginName->SetText(FText::FromString(origin->GetStationName()));
-		mOriginDetail->SetText(!origin->IsLinkedToTube() ? LOCTEXT("OriginNoTube", "Not on a tube yet: link one to travel")
-			: !origin->HasGridPower() ? LOCTEXT("OriginNoPower", "No power: pods cannot leave")
-			: LOCTEXT("OriginReady", "On the network, pods ready"));
+		// Not while it is being typed in.
+		if (!mOriginNameEdit->HasKeyboardFocus()) mOriginNameEdit->SetText(FText::FromString(ShownName(OriginId(), origin->GetStationName())));
+		mOriginDetail->SetText(OriginStatus());
 	}
-	const FEntry* e = FindEntry(mSelected.Get());
+	const FEntry* e = FindEntry(mSelectedId);
 	bool canGo = false;
-	if (!e)
+	// A picked station's name is the rename field; the Automatic row and "Pick a station" stay plain text.
+	const bool renamable = e && !mAutoSelected;
+	mDestName->SetVisibility(renamable ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	mDestNameEdit->SetVisibility(renamable ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	mDestNameField->SetVisibility(renamable ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	if (renamable && !mDestNameEdit->HasKeyboardFocus())
 	{
-		mDestName->SetText(LOCTEXT("PickOne", "Pick a destination"));
+		mDestNameEdit->SetText(FText::FromString(e->Name));
+		mDestNameId = e->Id;   // kept while typing, so a commit renames the station that was being edited
+	}
+	if (mAutoSelected)
+	{
+		mDestName->SetText(LOCTEXT("AutomaticRow", "Automatic supplier"));
+		mDestName->SetColorAndOpacity(FSlateColor(White));
+		mDestDetail->SetText(origin && origin->GetMode() != ECargoStationMode::Request
+			? LOCTEXT("AutoNotRequest", "Not in Request mode: applies once it is.")
+			: LOCTEXT("AutoPickDetail", "Each pod takes the nearest supply station holding the item."));
+	}
+	else if (!e)
+	{
+		mDestName->SetText(LOCTEXT("PickOne", "Pick a station"));
 		mDestName->SetColorAndOpacity(FSlateColor(Muted));
-		mDestDetail->SetText(LOCTEXT("PickHint", "Choose a station in the list or click one on the map."));
+		mDestDetail->SetText(LOCTEXT("PickHint", "Choose one in the list or click one on the map."));
 	}
 	else
 	{
 		mDestName->SetText(FText::FromString(e->Name));
 		mDestName->SetColorAndOpacity(FSlateColor(White));
-		const float topKmh = FCargoTubeSettings::Get(this).PodMaxSpeedCmPerSec * 0.036f;
 		const FText detail = DetailFor(*e);
-		mDestDetail->SetText(e->RouteKnown && e->RouteCm >= 0.f
-			? FText::Format(LOCTEXT("DetailTop", "{0}  -  top speed {1} km/h"), detail, FText::AsNumber(FMath::RoundToInt(topKmh)))
+		const FText stock = CanSupply(*e) ? StockFor(*e) : FText::GetEmpty();
+		const float topKmh = FCargoTubeSettings::Get(this).PodMaxSpeedCmPerSec * CargoTube::PassengerSpeedScale * 0.036f;
+		mDestDetail->SetText(!stock.IsEmpty() ? FText::Format(LOCTEXT("SupplierDetail", "{0}  -  {1}"), detail, stock)
+			: e->RouteKnown && e->RouteCm >= 0.f ? FText::Format(LOCTEXT("DetailTop", "{0}  -  top speed {1} km/h"), detail, FText::AsNumber(FMath::RoundToInt(topKmh)))
 			: detail);
 		canGo = !(e->RouteKnown && e->RouteCm < 0.f) && origin && origin->IsLinkedToTube() && !mDeparting;
 	}
 	mDepart->SetIsEnabled(canGo);
 	mDepartText->SetColorAndOpacity(FSlateColor(canGo ? White : Muted));
+	RefreshLinkButton(e);
+}
+
+void UCargoTubeTravelPanel::RefreshLinkButton(const FEntry* e)
+{
+	const int32 linked = LinkedSupplierId();
+	bool canLink = false;
+	FText label = LOCTEXT("Link", "LINK");
+	if (mAutoSelected)
+	{
+		canLink = linked != 0;
+		label = linked ? LOCTEXT("Unlink", "UNLINK") : LOCTEXT("AutoActive", "AUTOMATIC");
+	}
+	else if (e && e->Id == linked)
+	{
+		// Picking the linked station again offers the way back to Automatic.
+		canLink = true;
+		label = LOCTEXT("Unlink", "UNLINK");
+	}
+	else if (e)
+	{
+		canLink = CanSupply(*e) && !(e->RouteKnown && e->RouteCm < 0.f);
+	}
+	canLink = canLink && mOrigin.IsValid() && mLink;
+	mLinkText->SetText(label);
+	mLinkButton->SetIsEnabled(canLink);
+	mLinkText->SetColorAndOpacity(FSlateColor(canLink ? White : Muted));
+	mLinkButton->SetToolTipText(e && !CanSupply(*e) && e->Id != linked ? LOCTEXT("LinkNeedsSupply", "Only a supply station of the same kind can be linked.")
+		: FText::GetEmpty());
 }
 
 void UCargoTubeTravelPanel::SetError(const FText& text)
@@ -776,21 +1044,146 @@ void UCargoTubeTravelPanel::SetError(const FText& text)
 	mErrorUntil = FPlatformTime::Seconds() + 5.0;
 }
 
+// ------------------------------------------------------------------------------------------------ renaming
+
+UEditableText* UCargoTubeTravelPanel::MakeNameEdit(float size, const FText& tooltip)
+{
+	UEditableText* edit = WidgetTree->ConstructWidget<UEditableText>();
+	FSlateFontInfo f = mFont;
+	f.Size = size;
+	edit->SetFont(f);
+	FEditableTextStyle style = edit->WidgetStyle;
+	style.SetColorAndOpacity(FSlateColor(White));
+	edit->SetWidgetStyle(style);
+	edit->SetJustification(ETextJustify::Left);
+	edit->SetClearKeyboardFocusOnCommit(true);
+	edit->SetSelectAllTextWhenFocused(true);
+	edit->SetRevertTextOnEscape(true);
+	edit->SetClipping(EWidgetClipping::ClipToBounds);
+	edit->SetToolTipText(tooltip);
+	return edit;
+}
+
+FString UCargoTubeTravelPanel::ShownName(int32 id, const FString& actual) const
+{
+	const FPendingName* pending = id != 0 ? mPendingNames.Find(id) : nullptr;
+	return pending ? pending->Name : actual;
+}
+
+bool UCargoTubeTravelPanel::RenameStation(int32 id, bool isOrigin, const FString& typed)
+{
+	ACargoTubeStation* origin = mOrigin.Get();
+	if (!origin || (!isOrigin && id == 0)) return false;
+	// Cleaned as ACargoTubeStation::SetStationName does, so the name shown now is the one the server will keep. Empty
+	// keeps the old name here (the server would make up a random one, which nobody clearing a field here means).
+	const FString clean = typed.TrimStartAndEnd().Left(ACargoTubeStation::NameMaxLength).TrimEnd();
+	if (clean.IsEmpty()) return false;
+	const FEntry* entry = isOrigin ? nullptr : FindEntry(id);
+	const FString current = isOrigin ? ShownName(id, origin->GetStationName()) : entry ? entry->Name : FString();
+	if (clean == current) return true;
+
+	const bool sent = isOrigin ? UCargoTubeRemoteCallObject::RequestSetName(GetOwningPlayer(), origin, clean)
+		: UCargoTubeRemoteCallObject::RequestRenameStation(GetOwningPlayer(), origin, id, clean);
+	if (!sent)
+	{
+		SetError(LOCTEXT("RenameFailed", "Could not send the name to the server."));
+		return false;
+	}
+	CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
+	UE_LOG(LogCargoTube, Log, TEXT("Stations UI: renaming %s -> %s"), *current, *clean);
+	// Optimistic: show it everywhere in the tab now; ExpirePendingNames rolls it back if the server never takes it.
+	if (id != 0)
+	{
+		mPendingNames.Add(id, FPendingName{ clean, FPlatformTime::Seconds() + PendingNameSeconds });
+		for (FEntry& e : mEntries)
+			if (e.Id == id) e.Name = clean;
+	}
+	RefreshRows();
+	RefreshDestination();
+	return true;
+}
+
+void UCargoTubeTravelPanel::ExpirePendingNames()
+{
+	if (mPendingNames.IsEmpty()) return;
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(this);
+	const double now = FPlatformTime::Seconds();
+	bool rolledBack = false;
+	for (auto it = mPendingNames.CreateIterator(); it; ++it)
+	{
+		const FCargoStationDirEntry* d = directory ? directory->Find(it.Key()) : nullptr;
+		if (!d || d->Name == it.Value().Name)
+		{
+			it.RemoveCurrent();   // arrived, or the station is gone
+			continue;
+		}
+		if (now > it.Value().Until)
+		{
+			// Never arrived: the server refused it (out of reach, station dismantled) or it was lost.
+			it.RemoveCurrent();
+			rolledBack = true;
+		}
+	}
+	if (!rolledBack) return;
+	SetError(LOCTEXT("RenameLost", "The server did not take the new name."));
+	RebuildEntries();   // back to the directory's names
+}
+
+void UCargoTubeTravelPanel::OnDestNameCommitted(const FText& text, ETextCommit::Type commitMethod)
+{
+	// Esc reverts in the field itself; anything not sent shows the name it had.
+	if (commitMethod == ETextCommit::OnCleared || !RenameStation(mDestNameId, false, text.ToString()))
+	{
+		const FEntry* e = FindEntry(mDestNameId);
+		mDestNameEdit->SetText(e ? FText::FromString(e->Name) : FText::GetEmpty());
+	}
+	RefreshDestination();
+}
+
+void UCargoTubeTravelPanel::OnOriginNameCommitted(const FText& text, ETextCommit::Type commitMethod)
+{
+	const ACargoTubeStation* origin = mOrigin.Get();
+	if ((commitMethod == ETextCommit::OnCleared || !RenameStation(OriginId(), true, text.ToString())) && origin)
+		mOriginNameEdit->SetText(FText::FromString(ShownName(OriginId(), origin->GetStationName())));
+}
+
 void UCargoTubeTravelPanel::OnDepartClicked()
 {
 	ACargoTubeStation* origin = mOrigin.Get();
-	ACargoTubeStation* destination = mSelected.Get();
+	const FEntry* destination = mAutoSelected ? nullptr : FindEntry(mSelectedId);
 	if (!origin || !destination || mDeparting) return;
 	FString error;
-	if (!UCargoTubeRemoteCallObject::RequestPassengerTrip(GetOwningPlayer(), origin, destination, error))
+	// By Id: on a client a far destination has no actor to send.
+	if (!UCargoTubeRemoteCallObject::RequestPassengerTrip(GetOwningPlayer(), origin, destination->Id, error))
 	{
 		SetError(FText::FromString(error));
 		return;
 	}
 	mDeparting = true;
 	CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
-	UE_LOG(LogCargoTube, Log, TEXT("Transport UI: departing %s -> %s"), *origin->GetStationName(), *destination->GetStationName());
+	UE_LOG(LogCargoTube, Log, TEXT("Transport UI: departing %s -> %s"), *origin->GetStationName(), *destination->Name);
 	if (mOnDeparted) mOnDeparted();
+}
+
+void UCargoTubeTravelPanel::OnLinkClicked()
+{
+	// Link the picked supplier, or back to Automatic (the Automatic row, or the linked station picked again). The
+	// station window shows it at once and rolls back if it cannot be sent.
+	ACargoTubeStation* origin = mOrigin.Get();
+	const FEntry* picked = mAutoSelected ? nullptr : FindEntry(mSelectedId);
+	if (!origin || !mLink || (!picked && !mAutoSelected)) return;
+	const int32 linked = LinkedSupplierId();
+	const int32 supplier = mAutoSelected || picked->Id == linked ? 0 : picked->Id;
+	if (supplier && !CanSupply(*picked)) return;
+	if (!mLink(supplier))
+	{
+		SetError(LOCTEXT("LinkFailed", "Could not send the change to the server."));
+		return;
+	}
+	CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
+	UE_LOG(LogCargoTube, Log, TEXT("Stations UI: %s supplier -> %s"), *origin->GetStationName(), supplier ? *picked->Name : TEXT("automatic"));
+	RefreshRows();
+	RefreshDestination();
 }
 
 // ------------------------------------------------------------------------------------------------ pointer (from the window's input preprocessor)
@@ -847,7 +1240,7 @@ void UCargoTubeTravelPanel::OnPointerUp(const FVector2D& screen)
 	if (!mPointerDown) return;
 	mPointerDown = false;
 	if (mDragging || FVector2D::Distance(screen, mDownAt) > 6.0) return;
-	if (ACargoTubeStation* station = mOverlay ? mOverlay->FindStationAt(screen, 16.f) : nullptr) Select(station, false);
+	if (const int32 id = mOverlay ? mOverlay->FindStationAt(screen, 16.f) : 0) Select(id, false);
 }
 
 // ------------------------------------------------------------------------------------------------ tick
@@ -858,24 +1251,33 @@ void UCargoTubeTravelPanel::RefreshScene()
 	scene.Stations.Reset();
 	scene.Route.Reset();
 	ACargoTubeStation* origin = mOrigin.Get();
+	// Automatic picked: route to where it fetches from right now. Every supplier in use is drawn green.
+	const FCargoStationDirEntry* self = OriginEntry();
+	const int32 linked = LinkedSupplierId();
+	const int32 highlight = mAutoSelected ? (self && self->ActiveSupplierIds.Num() ? self->ActiveSupplierIds[0] : CurrentSupplierId()) : mSelectedId;
 	if (origin)
 	{
 		FCargoMapScene::FStation& s = scene.Stations.AddDefaulted_GetRef();
-		s.Station = origin;
-		s.Name = origin->GetStationName();
+		s.Id = OriginId();
+		s.Name = ShownName(s.Id, origin->GetStationName());
 		s.Current = true;
 		ToMap(origin->GetActorLocation(), s.Pos);
 	}
 	for (const FEntry& e : mEntries)
 	{
-		if (!e.Station.IsValid()) continue;
 		FCargoMapScene::FStation& s = scene.Stations.AddDefaulted_GetRef();
-		s.Station = e.Station;
+		s.Id = e.Id;
 		s.Name = e.Name;
 		s.Pos = e.MapPos;
-		s.Selected = e.Station == mSelected;
+		s.Selected = highlight != 0 && e.Id == highlight;
 		s.Reachable = !(e.RouteKnown && e.RouteCm < 0.f);
-		if (s.Selected) scene.Route = e.RoutePoints;
+		s.Supplier = e.Id == linked || (self && self->ActiveSupplierIds.Contains(e.Id));
+		if (mAutoSelected && s.Selected)
+		{
+			s.Selected = false;   // drawn as a supplier: Automatic is the pick, not this station
+			s.Supplier = true;
+		}
+		if (e.Id == highlight) scene.Route = e.RoutePoints;
 	}
 	scene.Pods.Reset();
 	if (UWorld* world = GetWorld())
@@ -893,7 +1295,7 @@ void UCargoTubeTravelPanel::RefreshScene()
 	const double maxZoom = mMap ? ReadDouble(mMap, TEXT("mMaxZoom"), 8.0) : 8.0;
 	scene.AllLabels = scene.Stations.Num() <= 8 || zoom >= maxZoom * 0.4;
 	// Hover: the marker under the cursor.
-	scene.Hovered = nullptr;
+	scene.Hovered = 0;
 	if (FSlateApplication::IsInitialized() && mMapHost && mMapHost->GetCachedGeometry().IsUnderLocation(FSlateApplication::Get().GetCursorPos()))
 		scene.Hovered = mOverlay->FindStationAt(FSlateApplication::Get().GetCursorPos(), 16.f);
 }
@@ -904,6 +1306,7 @@ void UCargoTubeTravelPanel::NativeTick(const FGeometry& geometry, float dt)
 	if (!mShown) return;
 	if (!mOrigin.IsValid()) return;
 
+	ExpirePendingNames();
 	if ((mEntriesTimer -= dt) <= 0.f)
 	{
 		mEntriesTimer = EntriesSeconds;
@@ -921,7 +1324,8 @@ void UCargoTubeTravelPanel::NativeTick(const FGeometry& geometry, float dt)
 		const double minZoom = ReadDouble(mMap, TEXT("mMinZoom"), 1.0);
 		const double maxZoom = ReadDouble(mMap, TEXT("mMaxZoom"), 8.0);
 		CallWithDouble(mMap, TEXT("ZoomMap"), FMath::Lerp(minZoom, maxZoom, DefaultZoomShare));
-		CentreOn(mSelected.IsValid() ? mSelected.Get() : mOrigin.Get());
+		const FEntry* selected = FindEntry(mSelectedId);
+		CentreOn(selected ? selected->Location : mOrigin->GetActorLocation());
 	}
 	if (mMap)
 	{

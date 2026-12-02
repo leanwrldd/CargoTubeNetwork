@@ -2,6 +2,7 @@
 
 #include "CargoPod.h"
 #include "CargoTubeNetwork.h"
+#include "CargoTubeStationDirectory.h"
 #include "FGChatManager.h"
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
@@ -84,24 +85,69 @@ void UCargoTubeRemoteCallObject::Server_SetStationName_Implementation(ACargoTube
 	if (InReach(GetOwnerPlayerController(), station)) station->SetStationName(name);
 }
 
-void UCargoTubeRemoteCallObject::Server_LinkSupplier_Implementation(ACargoTubeStation* station, ACargoTubeStation* supplier)
+void UCargoTubeRemoteCallObject::Server_RenameStation_Implementation(ACargoTubeStation* origin, int32 stationId, const FString& name)
 {
-	// Only the requester needs to be in reach; the supplier can be anywhere on the network.
-	if (InReach(GetOwnerPlayerController(), station)) station->SetLinkedSupplier(supplier);
+	// Only the window's station needs to be in reach; the renamed one can be anywhere on the network.
+	if (!InReach(GetOwnerPlayerController(), origin)) return;
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(origin);
+	if (ACargoTubeStation* station = directory ? directory->Resolve(stationId) : nullptr) station->SetStationName(name);
 }
 
-bool UCargoTubeRemoteCallObject::RequestLinkSupplier(APlayerController* pc, ACargoTubeStation* station, ACargoTubeStation* supplier)
+bool UCargoTubeRemoteCallObject::RequestRenameStation(APlayerController* pc, ACargoTubeStation* origin, int32 stationId, const FString& name)
+{
+	if (!IsValid(origin) || stationId == 0) return false;
+	if (origin->HasAuthority())
+	{
+		ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(origin);
+		ACargoTubeStation* station = directory ? directory->Resolve(stationId) : nullptr;
+		if (!station) return false;
+		station->SetStationName(name);
+		return true;
+	}
+	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
+	if (!rco) return false;
+	rco->Server_RenameStation(origin, stationId, name.Left(ACargoTubeStation::NameMaxLength * 2));
+	return true;
+}
+
+void UCargoTubeRemoteCallObject::Server_LinkSupplier_Implementation(ACargoTubeStation* station, int32 supplierId)
+{
+	// Only the requester needs to be in reach; the supplier can be anywhere on the network.
+	if (!InReach(GetOwnerPlayerController(), station)) return;
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(station);
+	ACargoTubeStation* supplier = supplierId != 0 && directory ? directory->Resolve(supplierId) : nullptr;
+	if (supplierId != 0 && !supplier) return;   // dismantled meanwhile: keep the link it had rather than going automatic
+	station->SetLinkedSupplier(supplier);
+}
+
+bool UCargoTubeRemoteCallObject::RequestLinkSupplier(APlayerController* pc, ACargoTubeStation* station, int32 supplierId)
 {
 	if (!IsValid(station)) return false;
 	if (station->HasAuthority())
 	{
+		ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(station);
+		ACargoTubeStation* supplier = supplierId != 0 && directory ? directory->Resolve(supplierId) : nullptr;
+		if (supplierId != 0 && !supplier) return false;
 		station->SetLinkedSupplier(supplier);
 		return true;
 	}
 	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
 	if (!rco) return false;
-	rco->Server_LinkSupplier(station, supplier);
+	rco->Server_LinkSupplier(station, supplierId);
 	return true;
+}
+
+bool UCargoTubeRemoteCallObject::RequestLinkSupplier(APlayerController* pc, ACargoTubeStation* station, ACargoTubeStation* supplier)
+{
+	if (!supplier) return RequestLinkSupplier(pc, station, 0);
+	if (IsValid(station) && station->HasAuthority())
+	{
+		station->SetLinkedSupplier(supplier);
+		return true;
+	}
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(station);
+	const FCargoStationDirEntry* e = directory ? directory->Find(supplier) : nullptr;
+	return e && RequestLinkSupplier(pc, station, e->Id);
 }
 
 void UCargoTubeRemoteCallObject::Server_MoveStack_Implementation(ACargoTubeStation* station, UFGInventoryComponent* from, int32 fromIndex,
@@ -199,9 +245,12 @@ bool UCargoTubeRemoteCallObject::MoveAllOfType(APlayerController* pc, ACargoTube
 
 // ------------------------------------------------------------------------------------------------ pioneer transport
 
-void UCargoTubeRemoteCallObject::Server_RequestPassengerTrip_Implementation(ACargoTubeStation* origin, ACargoTubeStation* destination)
+void UCargoTubeRemoteCallObject::Server_RequestPassengerTrip_Implementation(ACargoTubeStation* origin, int32 destinationId)
 {
-	const FString error = ACargoPod::StartPassengerTrip(GetOwnerPlayerController(), origin, destination);
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(this);
+	ACargoTubeStation* destination = directory ? directory->Resolve(destinationId) : nullptr;
+	const FString error = !IsValid(origin) || !destination ? FString(TEXT("That station is gone."))
+		: ACargoPod::StartPassengerTrip(GetOwnerPlayerController(), origin, destination);
 	if (!error.IsEmpty())
 	{
 		UE_LOG(LogCargoTube, Log, TEXT("RCO: passenger trip refused: %s"), *error);
@@ -212,6 +261,26 @@ void UCargoTubeRemoteCallObject::Server_RequestPassengerTrip_Implementation(ACar
 void UCargoTubeRemoteCallObject::Client_PassengerTripRefused_Implementation(const FString& reason)
 {
 	ShowLocalMessage(GetOwnerPlayerController(), FString::Printf(TEXT("Pioneer transport: %s"), *reason));
+}
+
+bool UCargoTubeRemoteCallObject::RequestPassengerTrip(APlayerController* pc, ACargoTubeStation* origin, int32 destinationId, FString& outError)
+{
+	outError.Reset();
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(origin);
+	if (!IsValid(origin) || !directory || !directory->Find(destinationId))
+	{
+		outError = TEXT("That station is gone.");
+		return false;
+	}
+	if (origin->HasAuthority()) return RequestPassengerTrip(pc, origin, directory->Resolve(destinationId), outError);
+	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
+	if (!rco)
+	{
+		outError = TEXT("Could not reach the server.");
+		return false;
+	}
+	rco->Server_RequestPassengerTrip(origin, destinationId);
+	return true;
 }
 
 bool UCargoTubeRemoteCallObject::RequestPassengerTrip(APlayerController* pc, ACargoTubeStation* origin, ACargoTubeStation* destination, FString& outError)
@@ -227,14 +296,14 @@ bool UCargoTubeRemoteCallObject::RequestPassengerTrip(APlayerController* pc, ACa
 		outError = ACargoPod::StartPassengerTrip(pc, origin, destination);
 		return outError.IsEmpty();
 	}
-	UCargoTubeRemoteCallObject* rco = RcoOf(pc);
-	if (!rco)
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(origin);
+	const FCargoStationDirEntry* e = directory ? directory->Find(destination) : nullptr;
+	if (!e)
 	{
-		outError = TEXT("Could not reach the server.");
+		outError = TEXT("That station is gone.");
 		return false;
 	}
-	rco->Server_RequestPassengerTrip(origin, destination);
-	return true;
+	return RequestPassengerTrip(pc, origin, e->Id, outError);
 }
 
 void UCargoTubeRemoteCallObject::ShowLocalMessage(const UObject* worldContext, const FString& text)

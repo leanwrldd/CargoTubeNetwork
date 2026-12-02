@@ -24,10 +24,8 @@ enum class ECargoUIAction : uint8
 	Standby,
 	Sort,
 	Close,
-	/** Tray "Supplier" button: shows or hides the supplier list in the right panel. */
+	/** Tray "Supplier" button: opens the Stations tab, where the link is picked. */
 	SupplierPicker,
-	/** A row of the supplier list: link to Station (none = automatic). */
-	Supplier,
 	/** Tray "Full" button beside the request target: toggles keeping the station full. */
 	TargetFull,
 	/** Fallback window only (no vanilla tab header): switches to tab Value. */
@@ -49,9 +47,6 @@ public:
 
 	UPROPERTY()
 	TSubclassOf<UFGItemDescriptor> Item;
-
-	/** ECargoUIAction::Supplier: the station to link to; unset = automatic. */
-	TWeakObjectPtr<ACargoTubeStation> Station;
 
 	UFUNCTION()
 	void Fire();
@@ -97,7 +92,7 @@ public:
 	UFUNCTION()
 	void OnPlayerSlotMoved(UUserWidget* SourceInventorySlot);
 
-	/** Widget_Window_DarkMode.OnTabButtonClicked(int32 ButtonIndex): 0 = Cargo Tube Station, 1 = Pioneer Transport. */
+	/** Widget_Window_DarkMode.OnTabButtonClicked(int32 ButtonIndex): 0 = Cargo Tube Station, 1 = Stations. */
 	UFUNCTION()
 	void OnWindowTabClicked(int32 ButtonIndex);
 
@@ -136,12 +131,14 @@ private:
 	/** The vanilla slot widget under a screen position in the station grid or the player grid(s). */
 	UUserWidget* FindSlotUnder(const FVector2D& screenPosition, bool& outFromStation) const;
 	void MoveAllFromSlot(UUserWidget* slot, bool fromStation);
-	/** Pointer events for the transport tab's map (clicks on stations, drag fallback). */
+	/** Pointer events for the map tabs (clicks on stations, drag fallback), passed to the visible one. */
 	void OnGlobalPointerDown(const FVector2D& screenPosition);
 	void OnGlobalPointerMove(const FVector2D& screenPosition, bool leftDown);
 	void OnGlobalPointerUp(const FVector2D& screenPosition);
-	/** Shows tab 0 (station) or 1 (pioneer transport). */
+	/** Shows tab 0 (station) or 1 (stations: ride a pod, link the supplier). */
 	void SetActiveTab(int32 tab);
+	/** The map panel of the visible tab, or null on the station tab. */
+	class UCargoTubeTravelPanel* ActiveMapPanel() const;
 	int32 mActiveTab = 0;
 	/** Last value read from the window's GetActiveTabIndex (polled as a second route; only changes are acted on). */
 	int32 mPolledTab = 0;
@@ -153,7 +150,8 @@ private:
 	void BuildHeaderTabs();
 	void RefreshHeaderTabs();
 	UPROPERTY(Transient) TArray<TObjectPtr<UUserWidget>> mHeaderTabs;
-	UPROPERTY(Transient) TObjectPtr<class UCargoTubeTravelPanel> mTravel;
+	/** The Stations tab: map and station list, Depart (pioneer transport) and Link (this station's supplier). */
+	UPROPERTY(Transient) TObjectPtr<class UCargoTubeTravelPanel> mStations;
 	TSharedPtr<class IInputProcessor> mInputProcessor;
 	TArray<TWeakObjectPtr<UUserWidget>> mPlayerGrids;
 	double mNextPlayerSearchAt = 0.0;
@@ -176,13 +174,14 @@ private:
 	int32 ShownTargetAmount() const;
 	int32 TargetCapacity(TSubclassOf<UFGItemDescriptor> item) const;
 
-	/** Supplier link (Request): optimistic like SendConfigure. Null = automatic. */
-	void SendLinkSupplier(ACargoTubeStation* supplier);
-	ACargoTubeStation* ShownSupplier() const;
-	/** Rebuilds the supplier list from the stations this machine knows (all stations replicate). */
-	void BuildSupplierList();
-	/** Picker open or closed: swaps the right panel between the item list and the supplier list. */
-	void SetPickingSupplier(bool picking);
+	/**
+	 * Supplier link (Request): optimistic like SendConfigure. 0 = automatic. False = could not be sent (rolled back).
+	 * By ACargoTubeStationDirectory Id: on a client a far supplier has no actor (only nearby buildings replicate).
+	 */
+	bool SendLinkSupplier(int32 supplierId);
+	int32 ShownSupplierId() const;
+	/** The link the server has, from the directory (0 = automatic or not listed yet). */
+	int32 ReplicatedSupplierId() const;
 	/** Image of one of the mod's UI art pieces; margin > 0 = 9-sliced box, 0 = stretched image. */
 	UImage* MakeArtPiece(const TCHAR* texturePath, float margin);
 	/** Positions the inventory and list panels and their contents: tall (Supply, one card row) or normal. */
@@ -206,8 +205,6 @@ private:
 	UWidget* MakeModeButton(const FText& text, ECargoStationMode mode);
 	UWidget* MakeStandardButton(const FText& text, UCargoTubeUIAction* action, const TCHAR* iconPath = nullptr);
 	UWidget* MakeItemRow(TSubclassOf<UFGItemDescriptor> item, UTextBlock*& outName);
-	/** Supplier list row: name over a muted detail line. Null station = the "Automatic" row. */
-	UWidget* MakeSupplierRow(ACargoTubeStation* supplier, UTextBlock*& outName, UTextBlock*& outDetail);
 	/** Two-line row (name, muted detail) without a click: the served-stations list. */
 	UWidget* MakeInfoRow(UTextBlock*& outName, UTextBlock*& outDetail);
 	/** Supply: rebuilds the served-stations list when the set of request stations served here changes. */
@@ -235,7 +232,7 @@ private:
 	int32 mPendingTarget = 0;
 	bool mHasPendingSupplier = false;
 	double mPendingSupplierUntil = 0.0;
-	TWeakObjectPtr<ACargoTubeStation> mPendingSupplier;
+	int32 mPendingSupplierId = 0;
 	double mErrorUntil = 0.0;
 
 	UPROPERTY(Transient)
@@ -271,9 +268,6 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UWidget> mSearchField;
 	UPROPERTY(Transient) TObjectPtr<UWidget> mItemScroll;
 	UPROPERTY(Transient) TObjectPtr<UVerticalBox> mItemList;
-	/** Shares the right panel's scroll box with mItemList; one of the two is visible. */
-	UPROPERTY(Transient) TObjectPtr<UVerticalBox> mSupplierList;
-	bool mPickingSupplier = false;
 	/** Supply: the request stations this station serves (linked here, or currently choosing it automatically). */
 	UPROPERTY(Transient) TObjectPtr<UVerticalBox> mServedList;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> mServedLabel;
@@ -295,7 +289,6 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UWidget> mSlotOverlay;
 	UPROPERTY(Transient) TObjectPtr<UWidget> mSlotRecess;
 	FText mItemSearchHint;
-	FText mSupplierSearchHint;
 	UPROPERTY(Transient) TObjectPtr<UUserWidget> mPlayerAddon;
 	bool mPlayerBound = false;
 	UPROPERTY(Transient) TObjectPtr<UUserWidget> mInventoryScroll;
@@ -338,7 +331,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> mFullLabel;
 	/** The editable text inside the vanilla Widget_InputBox (or the fallback UEditableText). */
 	UPROPERTY(Transient) TObjectPtr<UEditableText> mTargetEdit;
-	/** "Supplier" label + button showing the linked supplier ("Automatic" when none); Request only. */
+	/** "Supplier" label + button showing the linked supplier ("Automatic" when none, opens the Stations tab); Request only. */
 	UPROPERTY(Transient) TObjectPtr<UWidget> mSupplierRow;
 	UPROPERTY(Transient) TObjectPtr<UWidget> mSupplierButton;
 	FText mShownSupplierButtonText;
@@ -355,16 +348,17 @@ private:
 	};
 	TArray<FItemRow> mRows;
 
-	struct FSupplierRow
+	/** A row of the served-stations list (Supply). */
+	struct FServedRow
 	{
-		TWeakObjectPtr<ACargoTubeStation> Station;   // unset = automatic
-		bool Automatic = false;
+		/** Directory Id. Station is null on a client when that station is too far away to replicate. */
+		int32 Id = 0;
+		TWeakObjectPtr<ACargoTubeStation> Station;
 		TWeakObjectPtr<UWidget> Widget;
 		TWeakObjectPtr<UTextBlock> Name;
 		TWeakObjectPtr<UTextBlock> Detail;
 	};
-	TArray<FSupplierRow> mSupplierRows;
-	TArray<FSupplierRow> mServedRows;
+	TArray<FServedRow> mServedRows;
 	FString mLastFilter;
 	TSubclassOf<UFGItemDescriptor> mLastShownItem;
 	ECargoStationMode mLastShownMode = static_cast<ECargoStationMode>(255);

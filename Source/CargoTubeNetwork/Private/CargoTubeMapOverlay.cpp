@@ -21,6 +21,7 @@ namespace CargoMapStyle
 	const FLinearColor TubeShadow(0.f, 0.f, 0.f, 0.55f);
 	const FLinearColor Unreachable(0.42f, 0.42f, 0.42f, 0.9f);
 	const FLinearColor Cyan(0.35f, 0.85f, 1.f);
+	const FLinearColor Supplier(0.45f, 0.9f, 0.4f);
 	constexpr float Marker = 24.f;
 	constexpr float MarkerBig = 32.f;
 }
@@ -159,22 +160,22 @@ public:
 		{
 			const FVector2f c = toLocal(s.Pos);
 			if (c.X < -40.f || c.Y < -40.f || c.X > size.X + 40.f || c.Y > size.Y + 40.f) return;
-			o->mPainted.Emplace(s.Station, g.LocalToAbsolute(FVector2D(c)));
-			const bool hovered = s.Station.IsValid() && s.Station == scene.Hovered;
-			const bool big = s.Current || s.Selected || hovered;
+			o->mPainted.Emplace(s.Id, g.LocalToAbsolute(FVector2D(c)));
+			const bool hovered = s.Id != 0 && s.Id == scene.Hovered;
+			const bool big = s.Current || s.Selected || s.Supplier || hovered;
 			const float m = big ? CargoMapStyle::MarkerBig : CargoMapStyle::Marker;
-			if (s.Current || s.Selected)
+			if (s.Current || s.Selected || s.Supplier)
 			{
 				// Expanding ring: "you are here" in white, the destination in orange.
 				const float t = FMath::Fmod(static_cast<float>(time) * (s.Current ? 0.8f : 1.1f), 1.f);
 				const float rr = m * (0.7f + 1.1f * t);
-				FLinearColor ring = s.Current ? FLinearColor::White : CargoMapStyle::Bright;
+				FLinearColor ring = s.Current ? FLinearColor::White : s.Selected ? CargoMapStyle::Bright : CargoMapStyle::Supplier;
 				ring.A = 0.85f * (1.f - t);
 				FSlateDrawElement::MakeBox(out, at, g.ToPaintGeometry(FVector2f(rr * 2.f, rr * 2.f), FSlateLayoutTransform(c - FVector2f(rr, rr))),
 					&o->mRingBrush, ESlateDrawEffect::None, ring);
 			}
 			const FLinearColor plate = s.Selected ? CargoMapStyle::Bright : s.Current ? FLinearColor::White
-				: s.Reachable ? FLinearColor(0.93f, 0.93f, 0.93f) : CargoMapStyle::Unreachable;
+				: s.Supplier ? CargoMapStyle::Supplier : s.Reachable ? FLinearColor(0.93f, 0.93f, 0.93f) : CargoMapStyle::Unreachable;
 			FSlateDrawElement::MakeBox(out, at + 1, g.ToPaintGeometry(FVector2f(m + 4.f, m + 4.f), FSlateLayoutTransform(c - FVector2f(m * 0.5f + 2.f, m * 0.5f + 2.f))),
 				&o->mMarkerBorderBrush, ESlateDrawEffect::None, FLinearColor(0.f, 0.f, 0.f, 0.75f));
 			FSlateDrawElement::MakeBox(out, at + 2, g.ToPaintGeometry(FVector2f(m, m), FSlateLayoutTransform(c - FVector2f(m * 0.5f, m * 0.5f))),
@@ -186,21 +187,22 @@ public:
 			if (!(big || scene.AllLabels)) return;
 			FSlateFontInfo font = o->Font;
 			font.Size = big ? 11.f : 9.f;
-			const FString label = s.Current ? FString::Printf(TEXT("%s  (you are here)"), *s.Name) : s.Name;
+			const FString label = s.Current ? FString::Printf(TEXT("%s  (you are here)"), *s.Name)
+				: s.Supplier ? FString::Printf(TEXT("%s  (fetching from)"), *s.Name) : s.Name;
 			const FVector2f textSize(measure->Measure(label, font));
 			const FVector2f at2 = c + FVector2f(m * 0.5f + 6.f, -textSize.Y * 0.5f);
 			// Backing plate keeps names readable over bright terrain.
 			FSlateDrawElement::MakeBox(out, at + 4, g.ToPaintGeometry(textSize + FVector2f(10.f, 4.f), FSlateLayoutTransform(at2 - FVector2f(5.f, 2.f))),
 				&o->mWhiteBrush, ESlateDrawEffect::None, FLinearColor(0.f, 0.f, 0.f, big ? 0.72f : 0.5f));
-			const FLinearColor ink = s.Selected ? CargoMapStyle::Bright : s.Reachable ? FLinearColor::White : CargoMapStyle::Unreachable;
+			const FLinearColor ink = s.Selected ? CargoMapStyle::Bright : s.Supplier ? CargoMapStyle::Supplier : s.Reachable ? FLinearColor::White : CargoMapStyle::Unreachable;
 			FSlateDrawElement::MakeText(out, at + 5, g.ToPaintGeometry(textSize, FSlateLayoutTransform(at2)), label, font, ESlateDrawEffect::None, ink);
 		};
 		// Plain ones first, the highlighted ones on top.
 		for (const FCargoMapScene::FStation& s : scene.Stations)
-			if (!s.Current && !s.Selected && s.Station != scene.Hovered) drawStation(s, layer);
+			if (!s.Current && !s.Selected && !s.Supplier && (s.Id == 0 || s.Id != scene.Hovered)) drawStation(s, layer);
 		layer += 6;
 		for (const FCargoMapScene::FStation& s : scene.Stations)
-			if (s.Current || s.Selected || s.Station == scene.Hovered) drawStation(s, layer);
+			if (s.Current || s.Selected || s.Supplier || (s.Id != 0 && s.Id == scene.Hovered)) drawStation(s, layer);
 		return layer + 6;
 	}
 
@@ -248,17 +250,17 @@ void UCargoTubeMapOverlay::ReleaseSlateResources(bool releaseChildren)
 	mSlate.Reset();
 }
 
-ACargoTubeStation* UCargoTubeMapOverlay::FindStationAt(const FVector2D& absolute, float radius) const
+int32 UCargoTubeMapOverlay::FindStationAt(const FVector2D& absolute, float radius) const
 {
-	ACargoTubeStation* best = nullptr;
+	int32 best = 0;
 	double bestSq = FMath::Square(radius);
-	for (const TPair<TWeakObjectPtr<ACargoTubeStation>, FVector2D>& p : mPainted)
+	for (const TPair<int32, FVector2D>& p : mPainted)
 	{
 		const double d = FVector2D::DistSquared(p.Value, absolute);
-		if (d <= bestSq && p.Key.IsValid())
+		if (d <= bestSq && p.Key != 0)
 		{
 			bestSq = d;
-			best = p.Key.Get();
+			best = p.Key;
 		}
 	}
 	return best;

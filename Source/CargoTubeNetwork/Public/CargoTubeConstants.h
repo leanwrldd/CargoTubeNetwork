@@ -137,6 +137,11 @@ namespace CargoTube
 	constexpr float PodAccelCmPerSec2 = PodMaxSpeedCmPerSec / 30.f;
 	constexpr float PodDecelCmPerSec2 = 1300.f;
 	constexpr float PodMinSpeedCmPerSec = 100.f;
+	/**
+	 * Pioneer transport pods ride this many times faster than cargo pods (user decision 2026-11-30): top speed,
+	 * acceleration and braking all scale, so 0 to top speed takes the same time and a ride takes about half as long.
+	 */
+	constexpr float PassengerSpeedScale = 2.f;
 
 	/**
 	 * Two tiers per lane (user decision 2026-11-20): bottom tier = cruising at the speed limit, top tier =
@@ -151,6 +156,12 @@ namespace CargoTube
 	constexpr float PodTierDownFraction = 0.95f;
 	constexpr float PodTierUpFraction = 0.85f;
 	constexpr float PodFollowGapCm = 300.f;
+	/**
+	 * Pioneer pods overtake (user decision 2026-12-02, instead of a middle lane): a pioneer pod closing on a slower pod in
+	 * its tier switches to the other tier when that is clear, and back once past. It starts the switch this much earlier
+	 * than it would have had to start braking (on top of the switch's own PodTierTransitionCm).
+	 */
+	constexpr float PodOvertakeMarginCm = 2000.f;
 
 	/**
 	 * Docking (user decision 2026-11-20: pods wait inside stations, not in the tube). The dock point is centred
@@ -160,6 +171,9 @@ namespace CargoTube
 	 */
 	constexpr float DockDepthCm = StationDepthCm * 0.5f;
 	constexpr float DockMoveSeconds = 1.5f;
+
+	/** Supply stations an automatic pod may load at on one trip: the first, plus top-ups when it is still not full. */
+	constexpr int32 PodMaxSupplierStops = 3;
 
 	/**
 	 * Junction (intersection): a fixed 4-way node on the 8 m grid, origin on the floor at its centre (Art:
@@ -171,11 +185,15 @@ namespace CargoTube
 	 * (centred on the corner between the two ports) on neighbouring ones.
 	 *
 	 * Traffic (ACargoTubeJunction): pods book their path once within stopping distance + JunctionReserveMarginCm +
-	 * JunctionBookingLookaheadSeconds of travel. Conflicts come from pod-sized boxes (PodLengthCm x PodDiameterCm, grown by
-	 * JunctionConflictMarginCm on every side) sampled every JunctionSampleStepCm along each path. Planned entries keep
-	 * JunctionTimeMarginSeconds between conflicting pods, plus JunctionUnsteadyMarginSeconds for a pod that is
-	 * accelerating or braking. A pod enters only with JunctionExitRoomCm free in its lane on the exit tube, so its tail
-	 * clears the port with a following gap behind the pod ahead.
+	 * JunctionBookingLookaheadSeconds of travel (long, because pods take ~30 s to reach top speed: a yield spread over a
+	 * long approach costs a small speed dip, one squeezed into the last 100 m a big one and a long climb back). Conflicts
+	 * come from pod-sized boxes (PodLengthCm x PodDiameterCm, grown by JunctionConflictMarginCm on every side) sampled
+	 * every JunctionSampleStepCm along each path. Planned entries keep JunctionTimeMarginSeconds between conflicting pods,
+	 * plus JunctionUnsteadyMarginSeconds for a pod that is accelerating or braking. Pods are planned in order of their
+	 * earliest possible arrival; a pod only overtakes another in that order once it would arrive JunctionReorderSeconds
+	 * sooner, and never once the other can no longer stop. A slot within JunctionSlotToleranceSeconds of a pod's earliest
+	 * arrival does not slow it at all. Through the junction a pod keeps a following distance to the pod ahead on its exit
+	 * tube, as on a tube (ACargoTubeJunction::GetExitFollowLimit).
 	 */
 	constexpr float JunctionPortOffsetCm = 1600.f;
 	constexpr float JunctionPortHeightCm = 1200.f;
@@ -190,12 +208,13 @@ namespace CargoTube
 	constexpr float JunctionWalkwayWidthCm = 300.f;
 	constexpr float JunctionWalkwayTopCm = JunctionPortHeightCm - OuterDiameterCm * 0.5f + CollisionShellThicknessCm;
 	constexpr float JunctionReserveMarginCm = 2000.f;
-	constexpr float JunctionBookingLookaheadSeconds = 2.f;
+	constexpr float JunctionBookingLookaheadSeconds = 10.f;
 	constexpr float JunctionConflictMarginCm = 50.f;
 	constexpr float JunctionSampleStepCm = 50.f;
 	constexpr float JunctionTimeMarginSeconds = 0.25f;
 	constexpr float JunctionUnsteadyMarginSeconds = 0.25f;
-	constexpr float JunctionExitRoomCm = PodLengthCm * 1.5f + PodFollowGapCm;
+	constexpr float JunctionReorderSeconds = 0.5f;
+	constexpr float JunctionSlotToleranceSeconds = 0.05f;
 
 	/**
 	 * Junction placement on tubes (ACargoTubeJunctionHologram). Aimed at a tube, the junction centres on it, port 0 along

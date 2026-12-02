@@ -447,7 +447,7 @@ void ACargoPod::Tick(float dt)
 			{
 				mCooldownLeft = 0.f;
 				mLoadedAtSupplier = false;
-				HeadHome();
+				ContinueTrip();
 			}
 			break;
 		}
@@ -458,23 +458,29 @@ void ACargoPod::Tick(float dt)
 			// The supplier may have been dismantled while we sat in it: then nothing is loaded.
 			UFGInventoryComponent* from = supplier ? supplier->GetStationInventory() : nullptr;
 			const TSubclassOf<UFGItemDescriptor> item = home->GetItem();
-			if (from && item && supplier->GetMode() == ECargoStationMode::Supply)
+			int32 take = 0;
+			// A top-up only adds to cargo of the same item (the request may have changed on the way).
+			if (from && item && supplier->GetMode() == ECargoStationMode::Supply && (mCargoCount <= 0 || mCargoItem == item))
 			{
 				const int32 capacity = UFGItemDescriptor::GetStackSize(item) * FCargoTubeSettings::Get(this).PodCapacityStacks;
-				// What the station still lacks once the other pods' loads arrive (this pod's own plan not counted).
-				const int32 want = FMath::Min(capacity, FMath::Max(home->GetShortageFor(this), 1));
-				const int32 take = FMath::Min(want, from->GetNumItems(item));
+				// What the station still lacks once the other pods' loads arrive (this pod's own plan not counted), less
+				// what this pod picked up at earlier stops. The first stop takes at least 1, as before.
+				const int32 stillShort = home->GetShortageFor(this) - FMath::Max(0, mCargoCount);
+				const int32 want = FMath::Min(capacity - FMath::Max(0, mCargoCount), mCargoCount > 0 ? stillShort : FMath::Max(stillShort, 1));
+				take = FMath::Clamp(from->GetNumItems(item), 0, FMath::Max(0, want));
 				if (take > 0)
 				{
 					from->Remove(item, take);
 					mCargoItem = item;
-					mCargoCount = take;
+					mCargoCount = FMath::Max(0, mCargoCount) + take;
 					supplier->RecordSentToPod(take);
 				}
 			}
-			mCooldownLeft = supplier ? FCargoTubeSettings::Get(this).PodTransferSeconds : 0.f;
+			mPlannedLoad = 0;   // loaded: the cargo counts now, and this supplier's stock is no longer held for us
+			// Rest only after an actual transfer; arriving to find nothing moves straight on.
+			mCooldownLeft = supplier && take > 0 ? FCargoTubeSettings::Get(this).PodTransferSeconds : 0.f;
 			if (mCooldownLeft > 0.f) mLoadedAtSupplier = true;
-			else HeadHome();
+			else ContinueTrip();
 		}
 		break;
 
@@ -548,22 +554,28 @@ void ACargoPod::TickIdle()
 	const TSubclassOf<UFGItemDescriptor> item = home->GetItem();
 	if (shortage <= 0 || !item || !home->GetTube()) return;
 
-	// The linked supplier, else the nearest Supply station that holds our item, by route length along the tubes.
+	// The linked supplier, else the Supply station bringing the most items per second of round trip, counting only
+	// stock no other pod is already on its way for (ACargoTubeStation::ChooseSupplier).
 	TArray<FCargoTubeLeg> bestLegs;
 	float bestLength = -1.f;
-	ACargoTubeStation* best = home->ChooseSupplier(/*mustHoldItem*/ true, &bestLegs, &bestLength);
+	ACargoTubeStation* best = home->ChooseSupplier(/*mustHoldItem*/ true, &bestLegs, &bestLength, this);
 	if (!best || bestLegs.IsEmpty()) return;
 	// One pod through the hatch at a time: if another pod is using it, try again at the next check.
 	if (!ClaimHomeDock()) return;
 
 	const int32 capacity = UFGItemDescriptor::GetStackSize(item) * FCargoTubeSettings::Get(this).PodCapacityStacks;
-	UE_LOG(LogCargoTube, Log, TEXT("%s (bay %d): %s short %d, fetching up to %d from %s (%.0f m away, %d legs)"), *GetName(), mBay,
-		*home->GetName(), shortage, FMath::Min(capacity, shortage), *best->GetName(), bestLength / 100.f, bestLegs.Num());
+	// Plan (and hold at the supplier) only what it can spare: the rest of the shortage stays open for another pod to
+	// fetch elsewhere at the same time, or for this one to top up on the way back.
+	const int32 spare = FMath::Max(1, best->GetStockOf(item) - best->GetReservedStock(item, this));
+	const int32 planned = FMath::Min3(capacity, shortage, spare);
+	UE_LOG(LogCargoTube, Log, TEXT("%s (bay %d): %s short %d, fetching %d from %s (%d spare there, %.0f m away, %d legs)"), *GetName(), mBay,
+		*home->GetName(), shortage, planned, *best->GetName(), spare, bestLength / 100.f, bestLegs.Num());
 	UE_LOG(LogCargoTube, Log, TEXT("%s route: %s"), *GetName(), *CargoTubeRouting::DescribeLegs(bestLegs));
 	ReleaseJunction();
 	mSupplier = best;
 	mLegs = MoveTemp(bestLegs);
-	mPlannedLoad = FMath::Min(capacity, shortage);
+	mPlannedLoad = planned;
+	mSupplierStops = 1;
 	home->NotifyTripStarted(this);
 	home->LeaveBayColumn(this);   // the pods above drop down behind it
 	LeaveBayThen(ECargoPodState::ToSupplier);
@@ -632,6 +644,56 @@ void ACargoPod::HeadHome()
 	}
 }
 
+int32 ACargoPod::GetPendingPickupAt(const ACargoTubeStation* supplier, TSubclassOf<UFGItemDescriptor> item) const
+{
+	if (mPlannedLoad <= 0 || !supplier || mSupplier.Get() != supplier || mPassengerTrip) return 0;
+	const ACargoTubeStation* home = mHome.Get();
+	return home && home->GetItem() == item ? mPlannedLoad : 0;
+}
+
+void ACargoPod::ContinueTrip()
+{
+	ACargoTubeStation* home = mHome.Get();
+	if (!home) return;
+	const TSubclassOf<UFGItemDescriptor> item = home->GetItem();
+	// Top-ups: automatic requesters only (a link means that station alone), while the pod has room, the station still
+	// needs more than the pod carries, and stops are left.
+	if (item && mSupplierStops < CargoTube::PodMaxSupplierStops && !home->GetLinkedSupplier()
+		&& home->GetMode() == ECargoStationMode::Request && (mCargoCount <= 0 || mCargoItem == item) && mLegs.Num())
+	{
+		const int32 capacity = UFGItemDescriptor::GetStackSize(item) * FCargoTubeSettings::Get(this).PodCapacityStacks;
+		const int32 want = FMath::Min(capacity - FMath::Max(0, mCargoCount), home->GetShortageFor(this) - FMath::Max(0, mCargoCount));
+		ACargoTubeStation* current = mSupplier.Get();
+		TArray<FCargoTubeLeg> legs;
+		ACargoTubeStation* next = want > 0
+			? home->ChooseTopUpSupplier(mLegs.Last().Tube.Get(), mLegs.Last().To, current, want, this, legs)
+			: nullptr;
+		if (next && legs.Num())
+		{
+			const int32 spare = FMath::Max(1, next->GetStockOf(item) - next->GetReservedStock(item, this));
+			UE_LOG(LogCargoTube, Log, TEXT("%s: carrying %d, %s still short %d, topping up %d at %s (stop %d)"), *GetName(), mCargoCount,
+				*home->GetName(), want, FMath::Min(want, spare), *next->GetName(), mSupplierStops + 1);
+			UE_LOG(LogCargoTube, Log, TEXT("%s route: %s"), *GetName(), *CargoTubeRouting::DescribeLegs(legs));
+			ReleaseJunction();
+			mSupplier = next;
+			mLegs = MoveTemp(legs);
+			mPlannedLoad = FMath::Min(want, spare);
+			++mSupplierStops;
+			// Docked at the last supplier: slide out into the lane first (as HeadHome).
+			if (mState == ECargoPodState::Loading) BeginUndock(ECargoPodState::ToSupplier);
+			else
+			{
+				ReleaseDock();
+				mLegIndex = 0;
+				mLegDistance = mLegs[0].From;
+				SetState(ECargoPodState::ToSupplier);
+			}
+			return;
+		}
+	}
+	HeadHome();
+}
+
 void ACargoPod::TryDock(ACargoTubeStation* station, ECargoPodState after)
 {
 	mAfterDock = after;
@@ -671,6 +733,8 @@ void ACargoPod::BeginUndock(ECargoPodState after)
 	// move eases up from hatch height to the tier while it slides out.
 	mTierProgress = 0.f;
 	mBottomTier = false;
+	mTierHeadingBottom = false;
+	mOvertakeTier = -1;
 	if (mLegs.Num()) PoseAt(mLegs[0], mLegs[0].From, 0.f, lane, rotation);
 	mMoveTo = lane;
 	mRotTo = rotation.Quaternion();
@@ -717,10 +781,18 @@ namespace
 	}
 }
 
-float ACargoPod::EstimateTravelSeconds(const UObject* worldContext, const TArray<FCargoTubeLeg>& legs)
+float ACargoPod::GetSpeedScale() const { return mPassengerTrip ? CargoTube::PassengerSpeedScale : 1.f; }
+float ACargoPod::GetMaxSpeed() const { return FCargoTubeSettings::Get(this).PodMaxSpeedCmPerSec * GetSpeedScale(); }
+float ACargoPod::GetAccel() const { return FCargoTubeSettings::Get(this).PodAccelCmPerSec2 * GetSpeedScale(); }
+float ACargoPod::GetDecel() const { return FCargoTubeSettings::Get(this).PodDecelCmPerSec2 * GetSpeedScale(); }
+
+float ACargoPod::EstimateTravelSeconds(const UObject* worldContext, const TArray<FCargoTubeLeg>& legs, float speedScale)
 {
 	if (legs.IsEmpty()) return 0.f;
-	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(worldContext);
+	FCargoTubeSettings settings = FCargoTubeSettings::Get(worldContext);
+	settings.PodMaxSpeedCmPerSec *= speedScale;
+	settings.PodAccelCmPerSec2 *= speedScale;
+	settings.PodDecelCmPerSec2 *= speedScale;
 	constexpr float Dt = 0.1f;
 	constexpr int32 MaxSteps = 200000;   // 5.5 hours of travel; a broken route never loops forever
 	int32 index = 0;
@@ -859,7 +931,7 @@ float ACargoPod::FollowLimit(bool& outBlocked) const
 	// Same tube only: the nearest pods ahead in this lane whose drawn height overlaps ours set how fast we may close in.
 	// Measured on the drawn heights, not the tier flags: a pod that has just started to climb (or descend) still fills
 	// the tier it is leaving, so a cruising pod never runs through it (was purely visual, but visible).
-	const float decel = FCargoTubeSettings::Get(this).PodDecelCmPerSec2;
+	const float decel = GetDecel();
 	float limit = TNumericLimits<float>::Max();
 	ForEachPodOnTube(GetWorld(), myTube, [&](const ACargoPod* other, float distance, int8 direction, bool bottom)
 	{
@@ -878,6 +950,87 @@ float ACargoPod::FollowLimit(bool& outBlocked) const
 	return limit;
 }
 
+ACargoPod::FTierScan ACargoPod::ScanTier(float tierProgress, float desiredSpeed) const
+{
+	FTierScan scan;
+	const ACargoTubeBuildable* myTube = nullptr;
+	float myDistance = 0.f;
+	int8 myDirection = 1;
+	bool myBottom = false;
+	if (!GetLanePosition(myTube, myDistance, myDirection, myBottom)) return scan;
+	const float side = CargoTube::PodLengthCm + CargoTube::PodFollowGapCm;   // centre to centre, nearer than this is beside us
+	ForEachPodOnTube(GetWorld(), myTube, [&](const ACargoPod* other, float distance, int8 direction, bool)
+	{
+		if (other == this || direction != myDirection || !TiersOverlap(tierProgress, other->mTierProgress)) return;
+		const float ahead = (distance - myDistance) * myDirection;
+		if (FMath::Abs(ahead) < side) scan.SideClear = false;
+		if (ahead > 0.f)
+		{
+			// Only a pod slower than we want to go is in the way; a faster one pulls away.
+			if (other->mSpeed >= desiredSpeed * 0.98f) return;
+			const float gap = ahead - CargoTube::PodLengthCm;
+			if (gap < scan.AheadGap)
+			{
+				scan.AheadGap = gap;
+				scan.AheadSpeed = other->mSpeed;
+			}
+			return;
+		}
+		// Behind: one closing on us (another pioneer) needs its braking distance on top of the following gap.
+		const float closing = other->mSpeed > mSpeed
+			? (FMath::Square(other->mSpeed) - FMath::Square(mSpeed)) / (2.f * other->GetDecel()) : 0.f;
+		if (-ahead < side + closing) scan.SideClear = false;
+	});
+	return scan;
+}
+
+void ACargoPod::UpdateOvertake(float desiredSpeed)
+{
+	if (!mPassengerTrip)
+	{
+		mOvertakeTier = -1;
+		return;
+	}
+	// Tiers are only tracked on tubes (a junction's conflict table ignores them): decide again on the exit tube.
+	const ACargoTubeBuildable* onTube = nullptr;
+	float onDistance = 0.f;
+	int8 onDirection = 1;
+	bool onBottom = false;
+	if (!GetLanePosition(onTube, onDistance, onDirection, onBottom)) return;
+	// The speed rule moved to the tier we are passing in: nothing left to undo.
+	if (mOvertakeTier >= 0 && (mOvertakeTier == 1) == mBottomTier) mOvertakeTier = -1;
+	// Decided from the tier we are really in (a switch the speed rule wants may be held back, TickTravel).
+	const bool bottom = mTierHeadingBottom;
+	const float here = bottom ? 1.f : 0.f;
+	// Mid-switch: finish it first, so the pod never dithers between tiers.
+	if (mTierProgress != here) return;
+	// A slow pod this close ahead is worth passing: just before we would have to start braking for it, plus the switch.
+	const float decel = GetDecel();
+	auto passReach = [&](float speedAhead)
+	{
+		return CargoTube::PodFollowGapCm + FMath::Max(0.f, FMath::Square(desiredSpeed) - FMath::Square(speedAhead)) / (2.f * decel)
+			+ CargoTube::PodTierTransitionCm + CargoTube::PodOvertakeMarginCm;
+	};
+	const FTierScan there = ScanTier(1.f - here, desiredSpeed);
+	if (mOvertakeTier >= 0)
+	{
+		// Passing: back to the speed rule's tier once it is clear beside and behind us and nothing slow is close ahead.
+		if (there.SideClear && there.AheadGap > passReach(there.AheadSpeed))
+		{
+			mOvertakeTier = -1;
+			UE_LOG(LogCargoTube, Verbose, TEXT("%s: overtake done, back to the %s tier"), *GetName(), mBottomTier ? TEXT("bottom") : TEXT("top"));
+		}
+		return;
+	}
+	const FTierScan ahead = ScanTier(here, desiredSpeed);
+	if (ahead.AheadGap > passReach(ahead.AheadSpeed)) return;
+	// Only into a tier that is clear beside and behind us, and only if it gets us further than staying put.
+	if (!there.SideClear || there.AheadGap <= ahead.AheadGap + CargoTube::PodLengthCm + CargoTube::PodFollowGapCm) return;
+	mOvertakeTier = bottom ? 0 : 1;
+	UE_LOG(LogCargoTube, Verbose, TEXT("%s: overtaking a pod at %.0f km/h, %.0f m ahead, in the %s tier"), *GetName(),
+		ahead.AheadSpeed * 0.036f, ahead.AheadGap / 100.f, bottom ? TEXT("top") : TEXT("bottom"));
+}
+
 bool ACargoPod::EnterJunction(const FCargoTubeLeg& leg)
 {
 	ACargoTubeJunction* junction = leg.Junction.Get();
@@ -887,7 +1040,7 @@ bool ACargoPod::EnterJunction(const FCargoTubeLeg& leg)
 	if (!junction->IsBookedBy(this)) junction->Book(this, leg.InPort, leg.OutPort, 0.f, mSpeed, !mBottomTier);
 	mHeldJunction = junction;
 	// The safety rule: no pod inside on a conflicting path short of its release point, and room on the exit tube.
-	const bool exitRoom = junction->HasExitRoom(leg.OutPort, mSpeed);
+	const bool exitRoom = junction->HasExitRoom(leg.InPort, leg.OutPort, mSpeed, GetDecel());
 	if (!exitRoom || !junction->CanEnter(this, leg.InPort, leg.OutPort))
 	{
 		if (!mJunctionWaitLogged)
@@ -916,13 +1069,16 @@ float ACargoPod::JunctionLimit()
 {
 	if (!mLegs.IsValidIndex(mLegIndex)) return TNumericLimits<float>::Max();
 	const FCargoTubeLeg& current = mLegs[mLegIndex];
+	const float decel = GetDecel();
 	if (current.IsJunction())
 	{
-		// Inside: report progress so the junction knows when crossing paths may go. Pods never stop in a junction.
-		if (ACargoTubeJunction* junction = current.Junction.Get()) junction->MarkInside(this, mLegDistance, mSpeed);
-		return TNumericLimits<float>::Max();
+		// Inside: report progress so the junction knows when crossing paths may go. Pods never stop in a junction
+		// (TickTravel keeps them creeping), but they keep their distance to the pod ahead on the exit tube.
+		ACargoTubeJunction* junction = current.Junction.Get();
+		if (!junction) return TNumericLimits<float>::Max();
+		junction->MarkInside(this, mLegDistance, mSpeed);
+		return junction->GetExitFollowLimit(current.OutPort, FMath::Abs(current.To - mLegDistance), decel);
 	}
-	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(this);
 	float ahead = FMath::Abs(current.To - mLegDistance);   // to the entry of the next junction
 	for (int32 i = mLegIndex + 1; i < mLegs.Num(); ++i)
 	{
@@ -934,22 +1090,32 @@ float ACargoPod::JunctionLimit()
 		}
 		ACargoTubeJunction* junction = leg.Junction.Get();
 		if (!junction) return TNumericLimits<float>::Max();
-		// Book once it matters: within stopping distance, a margin, and a couple of seconds of travel.
-		const float stopDistance = FMath::Square(mSpeed) / (2.f * settings.PodDecelCmPerSec2);
+		// Book well ahead: within stopping distance, a margin, and JunctionBookingLookaheadSeconds of travel. Pods take
+		// ~30 s to reach top speed, so a yield is only cheap when spread over a long approach.
+		const float stopDistance = FMath::Square(mSpeed) / (2.f * decel);
 		const float horizon = stopDistance + CargoTube::JunctionReserveMarginCm + mSpeed * CargoTube::JunctionBookingLookaheadSeconds;
 		if (ahead > horizon && !junction->IsBookedBy(this)) return TNumericLimits<float>::Max();
 		if (mHeldJunction.IsValid() && mHeldJunction.Get() != junction) ReleaseJunction();
 		junction->Book(this, leg.InPort, leg.OutPort, ahead, mSpeed, !mBottomTier);
 		mHeldJunction = junction;
 
-		const float brake = FMath::Sqrt(2.f * settings.PodDecelCmPerSec2 * ahead);   // stop at the port
-		if (!junction->HasExitRoom(leg.OutPort, mSpeed)) return brake;
-		const double planned = junction->GetPlannedEntry(this);
-		if (planned >= TNumericLimits<double>::Max()) return brake;
+		// Keep a following distance through the crossing to the pod ahead on the exit tube (smooth, like on a tube: no
+		// braking to a stop for a pod that will long have moved on by the time we get there).
+		const float follow = junction->GetExitFollowLimit(leg.OutPort, ahead + leg.Length(), decel);
+		double delay = 0.0;
+		const double planned = junction->GetPlannedEntry(this, &delay);
+		if (planned >= TNumericLimits<double>::Max()) return FMath::Min(follow, FMath::Sqrt(2.f * decel * ahead));   // stop at the port
+		// The slot is no later than we could get there anyway: no cap at all. (Capping at ahead / wait here held pods
+		// still accelerating to their average speed, and cruising ones a hair under top speed, which put them in the
+		// accelerating tier at every junction.)
+		if (delay <= CargoTube::JunctionSlotToleranceSeconds) return follow;
 		const double wait = planned - GetWorld()->GetTimeSeconds();
-		if (wait <= 0.01) return TNumericLimits<float>::Max();
-		// Arrive no earlier than the slot: slow to the speed that gets there just in time, rather than stopping.
-		return FMath::Max(0.f, static_cast<float>(ahead / wait));
+		if (wait <= 0.01) return follow;
+		// Early for the slot. If holding our speed already gets us there no sooner, just stop accelerating for now: we
+		// accelerate again once the full ramp would make us late, so we arrive on time with as much speed as possible.
+		// Otherwise ease off to the speed that arrives just in time, rather than stopping.
+		if (ahead / FMath::Max(mSpeed, CargoTube::PodMinSpeedCmPerSec) >= wait) return FMath::Min(follow, mSpeed);
+		return FMath::Min(follow, FMath::Max(0.f, static_cast<float>(ahead / wait)));
 	}
 	return TNumericLimits<float>::Max();
 }
@@ -957,7 +1123,7 @@ float ACargoPod::JunctionLimit()
 float ACargoPod::CruiseLimit() const
 {
 	// User decision 2026-11-22: bends never slow a pod. Only the pod ahead and the stop at the end of the route do.
-	return FCargoTubeSettings::Get(this).PodMaxSpeedCmPerSec;
+	return GetMaxSpeed();
 }
 
 bool ACargoPod::TickTravel(float dt)
@@ -965,25 +1131,36 @@ bool ACargoPod::TickTravel(float dt)
 	const float remaining = RemainingRouteDistance();
 	const float cruise = CruiseLimit();
 	// Stop exactly at the end (v^2 = 2 a d), or at the entry of a junction another pod holds.
-	const float stopCap = FMath::Min(FMath::Sqrt(2.f * FCargoTubeSettings::Get(this).PodDecelCmPerSec2 * remaining), JunctionLimit());
+	const float stopCap = FMath::Min(FMath::Sqrt(2.f * GetDecel() * remaining), JunctionLimit());
 	bool blocked = false;
 	const float follow = FollowLimit(blocked);
 	const float target = FMath::Min3(cruise, stopCap, follow);
-	mSpeed = mSpeed < target ? FMath::Min(target, mSpeed + FCargoTubeSettings::Get(this).PodAccelCmPerSec2 * dt)
-		: FMath::Max(target, mSpeed - FCargoTubeSettings::Get(this).PodDecelCmPerSec2 * dt);
+	mSpeed = mSpeed < target ? FMath::Min(target, mSpeed + GetAccel() * dt)
+		: FMath::Max(target, mSpeed - GetDecel() * dt);
 	if (blocked) mSpeed = 0.f;
 	else mSpeed = FMath::Max(mSpeed, CargoTube::PodMinSpeedCmPerSec);   // creep the last centimetres instead of never arriving
 
 	// Tier: bottom only at full line speed (PodMaxSpeedCmPerSec), top otherwise, with hysteresis. Measured against the
 	// absolute max, not the current limit: a curve-limited pod at its bend speed is not cruising, and comparing to the
 	// moving limit made pods bob between tiers on curved routes (seen in game 2026-11-22).
-	const float full = FCargoTubeSettings::Get(this).PodMaxSpeedCmPerSec;
+	const float full = GetMaxSpeed();
 	if (!mBottomTier && mSpeed >= CargoTube::PodTierDownFraction * full && stopCap > full * 1.05f) mBottomTier = true;
 	else if (mBottomTier && (mSpeed < CargoTube::PodTierUpFraction * full || stopCap < full)) mBottomTier = false;
+	// Pioneer pods may ride the other tier for a while to pass a slower pod (UpdateOvertake).
+	UpdateOvertake(FMath::Min(cruise, stopCap));
+	const bool want = mOvertakeTier >= 0 ? mOvertakeTier == 1 : mBottomTier;
+	if (want != mTierHeadingBottom)
+	{
+		// Starting a switch: only into a tier that is clear beside and behind us, else stay put and try again next tick
+		// (following still works, it goes by drawn heights). Turning back mid-switch is always fine: we still fill the
+		// tier we are leaving, so every pod behind in it is already keeping its distance to us.
+		const bool settled = mTierProgress == (mTierHeadingBottom ? 1.f : 0.f);
+		if (!settled || ScanTier(want ? 1.f : 0.f, 0.f).SideClear) mTierHeadingBottom = want;
+	}
 
 	float step = mSpeed * dt;
 	// Ease between tiers over PodTierTransitionCm of travel (a function of distance, not time).
-	mTierProgress = FMath::Clamp(mTierProgress + (mBottomTier ? 1.f : -1.f) * step / CargoTube::PodTierTransitionCm, 0.f, 1.f);
+	mTierProgress = FMath::Clamp(mTierProgress + (mTierHeadingBottom ? 1.f : -1.f) * step / CargoTube::PodTierTransitionCm, 0.f, 1.f);
 	while (mLegIndex < mLegs.Num())
 	{
 		const FCargoTubeLeg& leg = mLegs[mLegIndex];

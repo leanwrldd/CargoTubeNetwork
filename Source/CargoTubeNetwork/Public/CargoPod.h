@@ -141,6 +141,9 @@ public:
 	/** Items this pod carries, or has set out to fetch: the station counts them against its shortage. */
 	int32 GetCommittedLoad() const { return mCargoCount + mPlannedLoad; }
 
+	/** Items of `item` this pod is on its way to collect at `supplier` (not loaded yet), else 0. Server. */
+	int32 GetPendingPickupAt(const ACargoTubeStation* supplier, TSubclassOf<UFGItemDescriptor> item) const;
+
 	bool IsIdleAtHome() const { return mState == ECargoPodState::IdleAtHome; }
 
 	/** Server: still resting after a stop (loading and unloading are instant; this is the transfer time instead). */
@@ -163,7 +166,13 @@ public:
 	 * Seconds a pod needs to ride `legs` from rest to rest with the real motion model (acceleration, braking to stop
 	 * at the end, bend speed limits; no other pods). Simulated in 0.1 s steps; meant for a cached estimate, not per frame.
 	 */
-	static float EstimateTravelSeconds(const UObject* worldContext, const TArray<FCargoTubeLeg>& legs);
+	static float EstimateTravelSeconds(const UObject* worldContext, const TArray<FCargoTubeLeg>& legs, float speedScale = 1.f);
+
+	/** This pod's top speed, acceleration and braking: the mod settings, times PassengerSpeedScale for a pioneer pod. */
+	float GetSpeedScale() const;
+	float GetMaxSpeed() const;
+	float GetAccel() const;
+	float GetDecel() const;
 
 	/** Server: where the pod is in a lane, for following. False while it is not travelling on a tube. */
 	bool GetLanePosition(const ACargoTubeBuildable*& outTube, float& outDistance, int8& outDirection, bool& outBottomTier) const;
@@ -215,9 +224,9 @@ private:
 	/** Speed limit from max speed and the bends ahead (no stop). */
 	float CruiseLimit() const;
 	/**
-	 * Speed cap for the next junction on the route (ACargoTubeJunction): books the crossing once near, then slows just
-	 * enough to arrive at the planned slot, or brakes to stop at the port when the exit tube is full. Inside a
-	 * crossing it reports progress instead.
+	 * Speed cap for the next junction on the route (ACargoTubeJunction): books the crossing well ahead; when the slot is
+	 * later than the pod could arrive, holds its speed or eases off just enough to arrive on time. Keeps a following
+	 * distance to the pod ahead on the exit tube, through the crossing too. Inside a crossing it also reports progress.
 	 */
 	float JunctionLimit();
 	/** At the entry port: true if the pod may cross now (safety rule), and marks it inside. Logs a wait once. */
@@ -225,6 +234,25 @@ private:
 	void ReleaseJunction();
 	/** Speed cap from the pod ahead in the same tube, lane and tier; outBlocked when it must stand still. */
 	float FollowLimit(bool& outBlocked) const;
+
+	/** What a pod sees in one tier of its lane, on its own tube (ScanTier). */
+	struct FTierScan
+	{
+		/** Nose-to-tail gap to the nearest pod ahead slower than the speed asked about, and its speed. */
+		float AheadGap = TNumericLimits<float>::Max();
+		float AheadSpeed = 0.f;
+		/** No pod beside us, or close enough behind that moving in would cut it off. */
+		bool SideClear = true;
+	};
+	/** Server: scans the tier drawn at `tierProgress` (0 top, 1 bottom) of our lane for pods slower than `desiredSpeed`. */
+	FTierScan ScanTier(float tierProgress, float desiredSpeed) const;
+	/**
+	 * Server, pioneer pods only: moves to the other tier to pass a slower pod ahead, and back to the speed rule's tier
+	 * once it is clear (DESIGN.md "Overtaking"). Sets mOvertakeTier. `desiredSpeed` is the speed we would go with
+	 * nobody ahead (cruise and stop limits).
+	 */
+	void UpdateOvertake(float desiredSpeed);
+
 	float RemainingRouteDistance() const;
 	/** Point `ahead` cm further along the route; false past its end. */
 	bool RoutePoint(float ahead, FVector& out) const;
@@ -249,6 +277,8 @@ private:
 	void ReleaseDock();
 	/** From wherever the pod is (on the last leg's end), routes home; aborts if there is no route. */
 	void HeadHome();
+	/** Done at a supplier: tops up at another one if still short and worth the detour (automatic only), else HeadHome. */
+	void ContinueTrip();
 
 	void AbortToHome(const TCHAR* why);
 	void SetState(ECargoPodState state);
@@ -295,8 +325,13 @@ private:
 	TWeakObjectPtr<ACargoTubeStation> mSupplier;
 	/** Which bay at home this pod waits in, NoBay while out of the column. Changes as pods push each other along. */
 	int32 mBay = NoBay;
-	/** Set when it leaves for a supplier, cleared once loaded (the cargo counts from then on). */
+	/**
+	 * Set when it leaves for a supplier, cleared once loaded (the cargo counts from then on). While set it also
+	 * reserves that much of mSupplier's stock, so other pods look elsewhere (ACargoTubeStation::GetReservedStock).
+	 */
 	int32 mPlannedLoad = 0;
+	/** Suppliers loaded at (or set out for) on this trip, up to CargoTube::PodMaxSupplierStops. */
+	int32 mSupplierStops = 0;
 
 public:
 	/** The station this pod is fetching from while out on a trip (ToSupplier, Loading), else null. */
@@ -317,7 +352,15 @@ private:
 	bool mLoadedAtSupplier = false;
 	float mSpeed = 0.f;
 	float mTierProgress = 0.f;
+	/** The speed rule's tier (bottom = cruising). Junction booking reads this, not the overtaking override. */
 	bool mBottomTier = false;
+	/** Pioneer pods passing a slower pod: the tier they ride instead of mBottomTier's. -1 none, 0 top, 1 bottom. */
+	int8 mOvertakeTier = -1;
+	/**
+	 * The tier mTierProgress is easing towards (true = bottom). It only follows the wanted tier (mOvertakeTier, else
+	 * mBottomTier) when the wanted tier is clear beside and behind the pod, so no pod ever moves into another.
+	 */
+	bool mTierHeadingBottom = false;
 
 	/** The junction this pod has booked or is crossing (server). At most one at a time, so pods never deadlock across two. */
 	TWeakObjectPtr<ACargoTubeJunction> mHeldJunction;

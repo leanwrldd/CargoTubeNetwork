@@ -67,7 +67,8 @@ void ACargoTubeStationModuleHologram::CheckValidPlacement()
 	if (!mSnappedHanging) return;   // stacking on top is fine on any station
 	const ACargoTubeStationModule* module = Cast<ACargoTubeStationModule>(below);
 	const ACargoTubeStation* station = module ? module->GetStation() : Cast<ACargoTubeStation>(below);
-	if (station && station->IsFreeStanding()) AddConstructDisqualifier(UCargoTubeCDNoHangOnLegs::StaticClass());
+	// Only real legs block it: a free-standing station built on the ground has none (clearance still catches the floor).
+	if (station && station->HasLegs()) AddConstructDisqualifier(UCargoTubeCDNoHangOnLegs::StaticClass());
 }
 
 void ACargoTubeStationModuleHologram::CheckValidFloor()

@@ -237,17 +237,38 @@ public:
 
 	/**
 	 * Server: the station a pod from here would fetch from right now, or null. Linked: only the linked station,
-	 * if it is in Supply mode and reachable. Automatic: the nearest reachable Supply station holding the item;
-	 * with mustHoldItem false, the nearest Supply station at all when none holds it (for trip estimates).
-	 * mustHoldItem also applies to the linked station.
+	 * if it is in Supply mode and reachable. Automatic: the reachable Supply station that brings the most items per
+	 * second of round trip (DESIGN.md "Supplier choice"), counting only stock no other pod is already on its way
+	 * for; with mustHoldItem false, the nearest Supply station at all when none has any (for trip estimates).
+	 * mustHoldItem also applies to the linked station. `forPod`: the pod asking, whose own pickup is not counted
+	 * against the stock and whose shortage share sizes the load; null (estimates) ignores other pods' pickups.
 	 */
-	ACargoTubeStation* ChooseSupplier(bool mustHoldItem, TArray<struct FCargoTubeLeg>* outLegs = nullptr, float* outLength = nullptr) const;
+	ACargoTubeStation* ChooseSupplier(bool mustHoldItem, TArray<struct FCargoTubeLeg>* outLegs = nullptr, float* outLength = nullptr,
+		const ACargoPod* forPod = nullptr) const;
+
+	/**
+	 * Server, automatic requesters only: a further Supply station for `pod` to top up at, from where it stands
+	 * (`fromTube` at `fromDistance`, docked at `current`), wanting `want` more items. Null when no station has stock
+	 * to spare, or when the detour brings fewer items per second than a fresh trip from home to that station would
+	 * (then the pod goes home and a later trip fetches it).
+	 */
+	ACargoTubeStation* ChooseTopUpSupplier(const class ACargoTubeBuildable* fromTube, float fromDistance, const ACargoTubeStation* current,
+		int32 want, const ACargoPod* pod, TArray<struct FCargoTubeLeg>& outLegs) const;
+
+	/** Server, on a supplier: items of `item` that pods other than `except` are on their way here to collect. */
+	int32 GetReservedStock(TSubclassOf<UFGItemDescriptor> item, const ACargoPod* except) const;
 
 	/**
 	 * Request: the supplier the pod uses right now (the linked one, else the automatic choice, refreshed every few
 	 * seconds), null when none can serve it. Replicated, so a supply station's window can list who it serves.
 	 */
 	ACargoTubeStation* GetCurrentSupplier() const { return IsValid(mRepCurrentSupplier) ? mRepCurrentSupplier.Get() : nullptr; }
+	/**
+	 * Server, Request: every supplier this station's pods are heading to or loading at right now (with several bays
+	 * they can differ in Automatic: each pod takes the nearest one holding the item when it leaves). With every pod
+	 * home, the current choice alone. Empty otherwise.
+	 */
+	void GetActiveSuppliers(TArray<ACargoTubeStation*>& out) const;
 
 	/** Items the station still wants (Request mode), 0 otherwise. */
 	int32 GetShortage() const;
@@ -302,6 +323,8 @@ public:
 	 */
 	bool IsFreeStanding() const { return mFreeStanding; }
 	void SetFreeStanding(bool freeStanding) { mFreeStanding = freeStanding; }
+	/** Actually stands on legs: free-standing AND raised when built. A free-standing station built on the ground has none. */
+	bool HasLegs() const;
 
 	/** Inventory slots right now (mod settings: Inventory Slots + Inventory Slots per Module x modules, plus any extra slots still holding items). */
 	int32 GetInventorySlots() const;

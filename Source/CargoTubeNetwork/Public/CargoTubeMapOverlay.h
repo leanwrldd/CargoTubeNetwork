@@ -13,12 +13,15 @@ struct FCargoMapScene
 {
 	struct FStation
 	{
-		TWeakObjectPtr<ACargoTubeStation> Station;
+		/** ACargoTubeStationDirectory Id (the station itself may not exist on a client). */
+		int32 Id = 0;
 		FVector2D Pos = FVector2D::ZeroVector;
 		FString Name;
 		bool Current = false;
 		bool Selected = false;
 		bool Reachable = true;
+		/** A supplier the window's station fetches from right now: green marker, always labelled. */
+		bool Supplier = false;
 	};
 	struct FPod
 	{
@@ -34,7 +37,8 @@ struct FCargoMapScene
 	TArray<FPod> Pods;
 	/** Draw every station's name (zoomed in, or few stations), not only the current, selected and hovered ones. */
 	bool AllLabels = false;
-	TWeakObjectPtr<ACargoTubeStation> Hovered;
+	/** Id of the station under the cursor, 0 = none. */
+	int32 Hovered = 0;
 };
 
 /**
@@ -58,8 +62,8 @@ public:
 	FCargoMapScene Scene;
 	FSlateFontInfo Font;
 
-	/** The station whose marker is under `absolute` (within `radius` px), from the last paint. */
-	ACargoTubeStation* FindStationAt(const FVector2D& absolute, float radius = 16.f) const;
+	/** Id of the station whose marker is under `absolute` (within `radius` px), from the last paint; 0 = none. */
+	int32 FindStationAt(const FVector2D& absolute, float radius = 16.f) const;
 
 	virtual void ReleaseSlateResources(bool releaseChildren) override;
 
@@ -81,5 +85,5 @@ private:
 	FSlateBrush mWhiteBrush;
 
 	/** Absolute marker centres from the last paint, for FindStationAt. */
-	mutable TArray<TPair<TWeakObjectPtr<ACargoTubeStation>, FVector2D>> mPainted;
+	mutable TArray<TPair<int32, FVector2D>> mPainted;
 };

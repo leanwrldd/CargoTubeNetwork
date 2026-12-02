@@ -5,6 +5,7 @@
 #include "CargoTubeNetwork.h"
 #include "CargoTubeRemoteCallObject.h"
 #include "CargoTubeSound.h"
+#include "CargoTubeStationDirectory.h"
 #include "CargoTubeTravelPanel.h"
 #include "Components/Button.h"
 #include "Components/ButtonSlot.h"
@@ -92,7 +93,7 @@ namespace CargoTubeVanillaUI
 	const TCHAR* SlotFrame = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/WindowWidget/RectangleBackground_Rounded.RectangleBackground_Rounded");
 	const TCHAR* TabIcon = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/default_tab_icon.default_tab_icon");
 	const TCHAR* TabButton = TEXT("/Game/FactoryGame/Interface/UI/InGame/-Shared/Widget_SlidingTabs_Button.Widget_SlidingTabs_Button_C");
-	const TCHAR* TransportTabIcon = TEXT("/Game/FactoryGame/Interface/UI/Assets/Shared/Map_Icon.Map_Icon");
+	const TCHAR* StationsTabIcon = TEXT("/CargoTubeNetwork/Icons/IC_CargoTubeStation_64.IC_CargoTubeStation_64");
 	const TCHAR* UseAction = TEXT("/Game/FactoryGame/Inputs/Player/Actions/IA_Use.IA_Use");
 }
 
@@ -731,38 +732,6 @@ void UCargoTubeStationWidget::SetSelected(UWidget* button, bool selected)
 	if (button->FindFunction(TEXT("SetIsSelected"))) CallWith<FBoolProperty>(button, TEXT("SetIsSelected"), selected);   // BPW_DarkButton LED
 }
 
-UWidget* UCargoTubeStationWidget::MakeSupplierRow(ACargoTubeStation* supplier, UTextBlock*& outName, UTextBlock*& outDetail)
-{
-	// Same row style as MakeItemRow; two lines instead of an icon (stations have no item icon).
-	UButton* button = WidgetTree->ConstructWidget<UButton>();
-	FButtonStyle style = button->GetStyle();
-	auto tint = [](float alpha)
-	{
-		FSlateBrush b;
-		b.DrawAs = ESlateBrushDrawType::Image;
-		b.TintColor = FSlateColor(FLinearColor(1.f, 1.f, 1.f, alpha));
-		return b;
-	};
-	style.SetNormal(tint(0.f));
-	style.SetHovered(tint(0.06f));
-	style.SetPressed(tint(0.12f));
-	style.SetNormalPadding(FMargin(6.f, 4.f));
-	style.SetPressedPadding(FMargin(6.f, 4.f));
-	button->SetStyle(style);
-	UVerticalBox* box = WidgetTree->ConstructWidget<UVerticalBox>();
-	outName = MakeText(supplier ? FText::FromString(supplier->GetStationName()) : LOCTEXT("SupplierAuto", "Automatic"), 10.f, White);
-	outName->SetClipping(EWidgetClipping::ClipToBounds);
-	box->AddChildToVerticalBox(outName);
-	outDetail = MakeText(supplier ? FText::GetEmpty() : LOCTEXT("SupplierAutoDetail", "Nearest supply station holding the item"), 9.f, Muted);
-	outDetail->SetClipping(EWidgetClipping::ClipToBounds);
-	box->AddChildToVerticalBox(outDetail);
-	if (UButtonSlot* content = Cast<UButtonSlot>(button->SetContent(box))) content->SetHorizontalAlignment(HAlign_Left);
-	UCargoTubeUIAction* action = MakeAction(ECargoUIAction::Supplier, 0);
-	action->Station = supplier;
-	button->OnClicked.AddDynamic(action, &UCargoTubeUIAction::Fire);
-	return button;
-}
-
 UImage* UCargoTubeStationWidget::MakeArtPiece(const TCHAR* texturePath, float margin)
 {
 	UImage* image = WidgetTree->ConstructWidget<UImage>();
@@ -857,17 +826,18 @@ void UCargoTubeStationWidget::BuildTree()
 	size->SetWidthOverride(BodyWidth);
 	size->SetHeightOverride(BodyHeight);
 	mCanvas = WidgetTree->ConstructWidget<UCanvasPanel>();
-	// Two tabs share the body: the station (mCanvas) and pioneer transport (mTravel), one of them visible.
+	// Two tabs share the body: the station (mCanvas) and the map panel (mStations: ride a pod, link the supplier),
+	// one of them visible.
 	UOverlay* body = WidgetTree->ConstructWidget<UOverlay>();
 	size->SetContent(body);
-	mTravel = WidgetTree->ConstructWidget<UCargoTubeTravelPanel>();
-	for (UWidget* page : {static_cast<UWidget*>(mCanvas.Get()), static_cast<UWidget*>(mTravel.Get())})
+	mStations = WidgetTree->ConstructWidget<UCargoTubeTravelPanel>();
+	for (UWidget* page : {static_cast<UWidget*>(mCanvas.Get()), static_cast<UWidget*>(mStations.Get())})
 	{
 		UOverlaySlot* pageSlot = body->AddChildToOverlay(page);
 		pageSlot->SetHorizontalAlignment(HAlign_Fill);
 		pageSlot->SetVerticalAlignment(VAlign_Fill);
 	}
-	mTravel->SetVisibility(ESlateVisibility::Collapsed);
+	mStations->SetVisibility(ESlateVisibility::Collapsed);
 	if (UTexture2D* bg = LoadAsset<UTexture2D>(CargoTubeVanillaUI::Backdrop))
 	{
 		UImage* image = WidgetTree->ConstructWidget<UImage>();
@@ -894,7 +864,7 @@ void UCargoTubeStationWidget::BuildTree()
 		SetBool(mWindow, TEXT("mCreateInventoryAddonOnConstruction"), true);
 		SetWindowTabs(mWindow, {
 			{title, LoadAsset<UTexture2D>(CargoTubeVanillaUI::TabIcon)},
-			{LOCTEXT("TransportTab", "Pioneer Transport"), LoadAsset<UTexture2D>(CargoTubeVanillaUI::TransportTabIcon)},
+			{LOCTEXT("StationsTab", "Stations"), LoadAsset<UTexture2D>(CargoTubeVanillaUI::StationsTabIcon)},
 		});
 		BindDispatcher(mWindow, TEXT("OnClose"), this, GET_FUNCTION_NAME_CHECKED(UCargoTubeStationWidget, CloseWindow));
 		if (DispatcherTakesOneInt(mWindow, TEXT("OnTabButtonClicked")))
@@ -916,8 +886,8 @@ void UCargoTubeStationWidget::BuildTree()
 	{
 		Place(MakeStandardButton(LOCTEXT("Close", "Close"), MakeAction(ECargoUIAction::Close, 0)), -10.f, 10.f, 100.f, 40.f,
 			FVector2D(1.f, 0.f), FVector2D(1.f, 0.f), true, 10);
-		// No tab header without the vanilla window: a button opens the transport tab instead.
-		Place(MakeStandardButton(LOCTEXT("TransportButton", "Pioneer Transport"), MakeAction(ECargoUIAction::Tab, 1)), -120.f, 10.f, 160.f, 40.f,
+		// No tab header without the vanilla window: a button opens the Stations tab instead.
+		Place(MakeStandardButton(LOCTEXT("StationsButton", "Stations"), MakeAction(ECargoUIAction::Tab, 1)), -120.f, 10.f, 120.f, 40.f,
 			FVector2D(1.f, 0.f), FVector2D(1.f, 0.f), true, 10);
 		WidgetTree->RootWidget = size;
 	}
@@ -1042,7 +1012,7 @@ void UCargoTubeStationWidget::BuildRightArea()
 	mPortCard = AddCard(CargoTubeVanillaUI::IconOut, 340.f, 180.f, 380.f, 177.f, 250.f, LOCTEXT("PortCard", "Conveyor Port:"));
 	mPodCard = AddCard(CargoTubeVanillaUI::IconIn, 660.f, 180.f, 700.f, 177.f, 260.f, LOCTEXT("PodCard", "Pod:"));
 
-	// The two panels: the station's inventory (left) and the item picker / supplier list / served stations (right).
+	// The two panels: the station's inventory (left) and the item picker / served stations (right).
 	// Positions here are placeholders; ApplyPanelLayout sets them per mode.
 	mInventoryPanelBg = Place(MakeArtPiece(CargoTubeVanillaUI::PanelPiece, 0.1875f), 324.f, 232.f, 312.f, 248.f);
 	mListPanelBg = Place(MakeArtPiece(CargoTubeVanillaUI::PanelPiece, 0.1875f), 652.f, 232.f, 320.f, 248.f);
@@ -1060,10 +1030,8 @@ void UCargoTubeStationWidget::BuildRightArea()
 	}
 	mInventoryPanel = Place(invPanel, 336.f, 262.f, 292.f, 208.f, FVector2D::ZeroVector, FVector2D::ZeroVector, false, 2);
 
-	// Item search: the game's boxed search field (Widget_InputBox) in the right panel's label row. It searches the
-	// supplier list instead while that is shown.
+	// Item search: the game's boxed search field (Widget_InputBox) in the right panel's label row.
 	mItemSearchHint = LOCTEXT("SearchHint", "Search items");
-	mSupplierSearchHint = LOCTEXT("SearchStationsHint", "Search supply stations");
 	if (UClass* inputClass = LoadVanilla(CargoTubeVanillaUI::InputBox))
 	{
 		UUserWidget* box = WidgetTree->ConstructWidget<UUserWidget>(inputClass);
@@ -1084,9 +1052,6 @@ void UCargoTubeStationWidget::BuildRightArea()
 	UVerticalBox* lists = WidgetTree->ConstructWidget<UVerticalBox>();
 	mItemList = WidgetTree->ConstructWidget<UVerticalBox>();
 	lists->AddChildToVerticalBox(mItemList);
-	mSupplierList = WidgetTree->ConstructWidget<UVerticalBox>();
-	mSupplierList->SetVisibility(ESlateVisibility::Collapsed);
-	lists->AddChildToVerticalBox(mSupplierList);
 	mServedList = WidgetTree->ConstructWidget<UVerticalBox>();
 	mServedList->SetVisibility(ESlateVisibility::Collapsed);
 	lists->AddChildToVerticalBox(mServedList);
@@ -1210,7 +1175,7 @@ void UCargoTubeStationWidget::BuildTray()
 	Place(target, 350.f, 592.f, 100.f, 40.f, FVector2D::ZeroVector, FVector2D::ZeroVector, true);
 
 	// Supplier link (Request): like a drone port's destination, but optional. The button shows the linked station
-	// ("Automatic" = nearest holding the item) and opens the supplier list in the right panel.
+	// ("Automatic" = nearest holding the item) and opens the Stations tab, where the link is picked on the map.
 	UHorizontalBox* supplierRow = WidgetTree->ConstructWidget<UHorizontalBox>();
 	mShownSupplierButtonText = LOCTEXT("SupplierAuto", "Automatic");
 	// Drawn like the target field beside it (dark recessed slot box, orange centred text) instead of the vanilla
@@ -1319,10 +1284,15 @@ void UCargoTubeStationWidget::BindStation()
 	if (!station) return;
 	mBound = true;
 	mStation = station;
-	if (mTravel)
+	if (mStations)
 	{
 		TWeakObjectPtr<UCargoTubeStationWidget> weakThis(this);
-		mTravel->Setup(station, this, [weakThis] { if (UCargoTubeStationWidget* w = weakThis.Get()) w->CloseWindow(); });
+		// Departing closes the window.
+		mStations->Setup(station, this, [weakThis] { if (UCargoTubeStationWidget* w = weakThis.Get()) w->CloseWindow(); });
+		// The link's optimistic state lives here (the tray's supplier button shows it too).
+		mStations->SetupLinking(
+			[weakThis]() -> int32 { const UCargoTubeStationWidget* w = weakThis.Get(); return w ? w->ShownSupplierId() : 0; },
+			[weakThis](int32 supplierId) { UCargoTubeStationWidget* w = weakThis.Get(); return w && w->SendLinkSupplier(supplierId); });
 	}
 
 	if (station->IsFluidStation())
@@ -1602,115 +1572,75 @@ void UCargoTubeStationWidget::ApplyFilter()
 	for (const FItemRow& row : mRows)
 		if (UWidget* w = row.Widget.Get())
 			w->SetVisibility(filter.IsEmpty() || row.SearchKey.Contains(filter) ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-	for (const FSupplierRow& row : mSupplierRows)
-	{
-		UWidget* w = row.Widget.Get();
-		const UTextBlock* name = row.Name.Get();
-		if (!w || !name) continue;
-		const bool match = row.Automatic || filter.IsEmpty() || name->GetText().ToString().ToLower().Contains(filter);
-		w->SetVisibility(match ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-	}
-}
-
-void UCargoTubeStationWidget::BuildSupplierList()
-{
-	mSupplierList->ClearChildren();
-	mSupplierRows.Reset();
-	ACargoTubeStation* station = mStation.Get();
-	if (!station) return;
-	// Supply stations by straight-line distance (route lengths are server only), plus the linked one whatever
-	// its mode, so the current choice is always listed.
-	ACargoTubeStation* linked = ShownSupplier();
-	TArray<ACargoTubeStation*> candidates;
-	for (TActorIterator<ACargoTubeStation> it(GetWorld()); it; ++it)
-		if (*it != station && IsValid(*it) && it->IsFluidStation() == station->IsFluidStation()
-			&& (it->GetMode() == ECargoStationMode::Supply || *it == linked)) candidates.Add(*it);
-	const FVector here = station->GetActorLocation();
-	candidates.Sort([&here](const ACargoTubeStation& a, const ACargoTubeStation& b)
-	{
-		return FVector::DistSquared(a.GetActorLocation(), here) < FVector::DistSquared(b.GetActorLocation(), here);
-	});
-	auto add = [this](ACargoTubeStation* s)
-	{
-		UTextBlock* name = nullptr;
-		UTextBlock* detail = nullptr;
-		UWidget* row = MakeSupplierRow(s, name, detail);
-		mSupplierList->AddChildToVerticalBox(row);
-		mSupplierRows.Add({s, s == nullptr, row, name, detail});
-	};
-	add(nullptr);
-	for (ACargoTubeStation* s : candidates) add(s);
-	mLastFilter = TEXT("\x01");   // force ApplyFilter to run on the new rows
 }
 
 void UCargoTubeStationWidget::UpdateServedList()
 {
 	ACargoTubeStation* station = mStation.Get();
 	if (!station) return;
-	// Request stations linked here, or whose current (automatic) choice is this station. All stations replicate,
-	// and so do the link and the current supplier, so this works on clients too.
-	TArray<ACargoTubeStation*> served;
-	for (TActorIterator<ACargoTubeStation> it(GetWorld()); it; ++it)
-		if (*it != station && IsValid(*it) && it->GetMode() == ECargoStationMode::Request
-			&& (it->GetLinkedSupplier() == station || it->GetCurrentSupplier() == station))
-			served.Add(*it);
+	// Request stations linked here, or whose current (automatic) choice is this station. From the directory, not
+	// TActorIterator: Satisfactory only replicates buildings near a player, so a client would miss the far requesters.
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(this);
+	const int32 myId = ACargoTubeStationDirectory::IdOf(station);
+	TArray<FCargoStationDirEntry> served;
+	if (directory && myId != 0)
+		for (const FCargoStationDirEntry& d : directory->GetEntries())
+			if (d.Id != myId && d.Mode == ECargoStationMode::Request && (d.LinkedSupplierId == myId || d.CurrentSupplierId == myId))
+				served.Add(d);
 	const FVector here = station->GetActorLocation();
-	served.Sort([&here](const ACargoTubeStation& a, const ACargoTubeStation& b)
+	served.Sort([&here](const FCargoStationDirEntry& a, const FCargoStationDirEntry& b)
 	{
-		return FVector::DistSquared(a.GetActorLocation(), here) < FVector::DistSquared(b.GetActorLocation(), here);
+		return FVector::DistSquared(a.Location, here) < FVector::DistSquared(b.Location, here);
 	});
 
 	bool same = served.Num() == mServedRows.Num();
-	for (int32 i = 0; same && i < served.Num(); ++i) same = mServedRows[i].Station.Get() == served[i];
+	for (int32 i = 0; same && i < served.Num(); ++i) same = mServedRows[i].Id == served[i].Id;
 	if (!same)
 	{
 		mServedList->ClearChildren();
 		mServedRows.Reset();
-		for (ACargoTubeStation* s : served)
+		for (const FCargoStationDirEntry& d : served)
 		{
 			UTextBlock* name = nullptr;
 			UTextBlock* detail = nullptr;
 			UWidget* row = MakeInfoRow(name, detail);
 			mServedList->AddChildToVerticalBox(row);
-			mServedRows.Add({s, false, row, name, detail});
+			mServedRows.Add({d.Id, nullptr, row, name, detail});
 		}
 	}
 	mServedEmpty->SetVisibility(served.IsEmpty() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 
 	FNumberFormattingOptions kmFormat;
 	kmFormat.SetMaximumFractionalDigits(1);
-	for (const FSupplierRow& row : mServedRows)
+	for (int32 i = 0; i < mServedRows.Num(); ++i)
 	{
-		ACargoTubeStation* s = row.Station.Get();
+		const FServedRow& row = mServedRows[i];
+		const FCargoStationDirEntry& d = served[i];
 		UTextBlock* name = row.Name.Get();
 		UTextBlock* detail = row.Detail.Get();
-		if (!s || !name || !detail) continue;
-		const bool linkedHere = s->GetLinkedSupplier() == station;
-		name->SetText(FText::FromString(s->GetStationName()));
+		if (!name || !detail) continue;
+		const bool linkedHere = d.LinkedSupplierId == myId;
+		name->SetText(FText::FromString(d.Name));
 		name->SetColorAndOpacity(FSlateColor(linkedHere ? Orange : White));
-		const float m = FVector::Dist(s->GetActorLocation(), here) / 100.f;
+		const float m = FVector::Dist(d.Location, here) / 100.f;
 		const FText distance = m < 1000.f ? FText::Format(LOCTEXT("DistM", "{0} m"), FMath::RoundToInt(m))
 			: FText::Format(LOCTEXT("DistKm", "{0} km"), FText::AsNumber(m / 1000.f, &kmFormat));
-		const TSubclassOf<UFGItemDescriptor> wants = s->GetItem();
-		const FText what = wants ? FText::Format(LOCTEXT("ServedWants", "{0} {1} / {2}"), UFGItemDescriptor::GetItemName(wants),
-				AmountText(s, s->GetStock()), AmountText(s, s->GetTarget()))
-			: LOCTEXT("ServedNoItem", "no item picked");
-		detail->SetText(FText::Format(LOCTEXT("ServedDetail", "{0}, {1}, {2} away"),
-			linkedHere ? LOCTEXT("ServedLinked", "Linked") : LOCTEXT("ServedAuto", "Automatic"), what, distance));
+		const FText how = linkedHere ? LOCTEXT("ServedLinked", "Linked") : LOCTEXT("ServedAuto", "Automatic");
+		// What it wants and holds needs the station itself, which a client only has when it is nearby.
+		if (const ACargoTubeStation* s = IsValid(d.Station) ? d.Station.Get() : nullptr)
+		{
+			const TSubclassOf<UFGItemDescriptor> wants = s->GetItem();
+			const FText what = wants ? FText::Format(LOCTEXT("ServedWants", "{0} {1} / {2}"), UFGItemDescriptor::GetItemName(wants),
+					AmountText(s, s->GetStock()), AmountText(s, s->GetTarget()))
+				: LOCTEXT("ServedNoItem", "no item picked");
+			detail->SetText(FText::Format(LOCTEXT("ServedDetail", "{0}, {1}, {2} away"), how, what, distance));
+		}
+		else
+		{
+			detail->SetText(FText::Format(LOCTEXT("ServedDetailFar", "{0}, {1} away"), how, distance));
+		}
 		SetTip(detail, detail->GetText());
 	}
-}
-
-void UCargoTubeStationWidget::SetPickingSupplier(bool picking)
-{
-	if (picking == mPickingSupplier) return;
-	mPickingSupplier = picking;
-	if (picking) BuildSupplierList();
-	const FText& hint = picking ? mSupplierSearchHint : mItemSearchHint;
-	if (UUserWidget* box = Cast<UUserWidget>(mSearchField.Get())) CallWith<FTextProperty>(box, TEXT("SetPreviewText"), hint);
-	else if (mSearch) mSearch->SetHintText(hint);
-	if (mSearch) mSearch->SetText(FText::GetEmpty());
-	mLastFilter = TEXT("\x01");
 }
 
 // ------------------------------------------------------------------------------------------------ state
@@ -1765,27 +1695,35 @@ void UCargoTubeStationWidget::SendConfigure(ECargoStationMode mode, TSubclassOf<
 	Refresh();
 }
 
-ACargoTubeStation* UCargoTubeStationWidget::ShownSupplier() const
+int32 UCargoTubeStationWidget::ReplicatedSupplierId() const
 {
-	if (mHasPendingSupplier) return mPendingSupplier.Get();
-	return mStation.IsValid() ? mStation->GetLinkedSupplier() : nullptr;
+	ACargoTubeStationDirectory* directory = ACargoTubeStationDirectory::Get(this);
+	const FCargoStationDirEntry* e = directory ? directory->Find(mStation.Get()) : nullptr;
+	return e ? e->LinkedSupplierId : 0;
 }
 
-void UCargoTubeStationWidget::SendLinkSupplier(ACargoTubeStation* supplier)
+int32 UCargoTubeStationWidget::ShownSupplierId() const
+{
+	return mHasPendingSupplier ? mPendingSupplierId : ReplicatedSupplierId();
+}
+
+bool UCargoTubeStationWidget::SendLinkSupplier(int32 supplierId)
 {
 	ACargoTubeStation* station = mStation.Get();
-	if (!station) return;
+	if (!station) return false;
 	// Optimistic, like SendConfigure: shown now, the replicated link takes over once it matches.
 	mHasPendingSupplier = true;
-	mPendingSupplier = supplier;
+	mPendingSupplierId = supplierId;
 	mPendingSupplierUntil = FPlatformTime::Seconds() + PendingSeconds;
-	if (!UCargoTubeRemoteCallObject::RequestLinkSupplier(GetOwningPlayer(), station, supplier))
+	const bool sent = UCargoTubeRemoteCallObject::RequestLinkSupplier(GetOwningPlayer(), station, supplierId);
+	if (!sent)
 	{
 		mHasPendingSupplier = false;   // roll back
 		mErrorText->SetText(LOCTEXT("SendFailed", "Could not send the change to the server."));
 		mErrorUntil = FPlatformTime::Seconds() + 4.0;
 	}
 	Refresh();
+	return sent;
 }
 
 void UCargoTubeStationWidget::HandleAction(const UCargoTubeUIAction& action)
@@ -1815,13 +1753,7 @@ void UCargoTubeStationWidget::HandleAction(const UCargoTubeUIAction& action)
 	case ECargoUIAction::Sort:
 		return;
 	case ECargoUIAction::SupplierPicker:
-		CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
-		SetPickingSupplier(!mPickingSupplier);
-		return;
-	case ECargoUIAction::Supplier:
-		CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
-		SendLinkSupplier(action.Station.Get());   // a station dismantled since the list was built = automatic
-		SetPickingSupplier(false);
+		SetActiveTab(1);   // the Stations tab picks the link
 		return;
 	case ECargoUIAction::Item:
 	{
@@ -1856,7 +1788,7 @@ void UCargoTubeStationWidget::Refresh()
 	if (mHasPending && (now > mPendingUntil || (station->GetMode() == mPendingMode && station->GetItem() == mPendingItem
 		&& station->GetTargetSetting() == mPendingTarget)))
 		mHasPending = false;
-	if (mHasPendingSupplier && (now > mPendingSupplierUntil || station->GetLinkedSupplier() == mPendingSupplier.Get()))
+	if (mHasPendingSupplier && (now > mPendingSupplierUntil || ReplicatedSupplierId() == mPendingSupplierId))
 		mHasPendingSupplier = false;
 
 	const ECargoStationMode mode = ShownMode();
@@ -1870,17 +1802,16 @@ void UCargoTubeStationWidget::Refresh()
 	for (int32 i = 0; i < mModeButtons.Num(); ++i) SetSelected(mModeButtons[i], i == static_cast<int32>(mode));
 	mTargetRow->SetVisibility(request ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
 	mSupplierRow->SetVisibility(request ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
-	ACargoTubeStation* linkedSupplier = ShownSupplier();
-	const FText supplierButtonText = linkedSupplier ? FText::FromString(linkedSupplier->GetStationName()) : LOCTEXT("SupplierAuto", "Automatic");
+	// The name from the directory: on a client the linked supplier may be too far away to have an actor.
+	const FString linkedName = ACargoTubeStationDirectory::NameOf(this, ShownSupplierId());
+	const FText supplierButtonText = !linkedName.IsEmpty() ? FText::FromString(linkedName) : LOCTEXT("SupplierAuto", "Automatic");
 	if (!supplierButtonText.EqualTo(mShownSupplierButtonText))
 	{
 		mShownSupplierButtonText = supplierButtonText;
 		SetButtonText(mSupplierButton, supplierButtonText);
 		SetTip(mSupplierButton, supplierButtonText);   // the full name when it ends in an ellipsis
 	}
-	if (!request) SetPickingSupplier(false);
-	mItemList->SetVisibility(request && !mPickingSupplier ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-	mSupplierList->SetVisibility(request && mPickingSupplier ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	mItemList->SetVisibility(request ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	if (supply) UpdateServedList();
 	// Show the current value unless the player is typing in the field.
 	if (mTargetEdit && !mTargetEdit->HasKeyboardFocus())
@@ -1908,7 +1839,7 @@ void UCargoTubeStationWidget::Refresh()
 		const ESlateVisibility requestOnly = request ? ESlateVisibility::Visible : ESlateVisibility::Collapsed;
 		const ESlateVisibility supplyOnly = supply ? ESlateVisibility::Visible : ESlateVisibility::Collapsed;
 		mSearchField->SetVisibility(requestOnly);
-		// The right panel: the item picker (or supplier list) in Request, the served stations in Supply.
+		// The right panel: the item picker in Request, the served stations in Supply.
 		mItemScroll->SetVisibility(request || supply ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 		mServedList->SetVisibility(supplyOnly);
 		mServedLabel->SetVisibility(supplyOnly);
@@ -1947,39 +1878,6 @@ void UCargoTubeStationWidget::Refresh()
 		mLastShownItem = item;
 		for (const FItemRow& row : mRows)
 			if (UTextBlock* name = row.Name.Get()) name->SetColorAndOpacity(FSlateColor(row.Item == item ? Orange : White));
-	}
-
-	// Supplier list: the selection and each station's live state.
-	if (mPickingSupplier)
-	{
-		const FVector here = station->GetActorLocation();
-		FNumberFormattingOptions kmFormat;
-		kmFormat.SetMaximumFractionalDigits(1);
-		for (const FSupplierRow& row : mSupplierRows)
-		{
-			UTextBlock* name = row.Name.Get();
-			UTextBlock* detail = row.Detail.Get();
-			if (!name || !detail) continue;
-			ACargoTubeStation* s = row.Station.Get();
-			const bool selected = row.Automatic ? !linkedSupplier : (s && s == linkedSupplier);
-			name->SetColorAndOpacity(FSlateColor(selected ? Orange : White));
-			if (row.Automatic) continue;
-			if (!s)
-			{
-				detail->SetText(LOCTEXT("SupplierGone", "Dismantled"));
-				continue;
-			}
-			name->SetText(FText::FromString(s->GetStationName()));
-			const float m = FVector::Dist(s->GetActorLocation(), here) / 100.f;
-			const FText distance = m < 1000.f ? FText::Format(LOCTEXT("DistM", "{0} m"), FMath::RoundToInt(m))
-				: FText::Format(LOCTEXT("DistKm", "{0} km"), FText::AsNumber(m / 1000.f, &kmFormat));
-			const FText stock = s->GetMode() != ECargoStationMode::Supply ? LOCTEXT("SupplierNotSupplying", "not in Supply mode")
-				: item ? FText::Format(LOCTEXT("SupplierHolds", "holds {0} {1}"), AmountText(s, s->GetStockOf(item)), UFGItemDescriptor::GetItemName(item))
-				: s->IsFluidStation() ? FText::Format(LOCTEXT("SupplierHoldsFluid", "holds {0}"), AmountText(s, s->GetStock()))
-				: FText::Format(LOCTEXT("SupplierHoldsAny", "holds {0} items"), s->GetStock());
-			detail->SetText(FText::Format(LOCTEXT("SupplierDetail", "{0} away, {1}"), distance, stock));
-			SetTip(detail, detail->GetText());
-		}
 	}
 
 	// Big value: pods out of the station's pods with the pod icon (Request; the slot below already shows the
@@ -2047,8 +1945,12 @@ void UCargoTubeStationWidget::Refresh()
 	setValue(mStockText, request ? FText::Format(LOCTEXT("StockOfTarget", "{0} / {1}"), AmountText(station, station->GetStock()), AmountText(station, target))
 		: station->IsFluidStation() ? AmountText(station, station->GetStock())
 		: FText::Format(LOCTEXT("StockValue", "{0} items"), station->GetStock()));
+	// The linked supplier's entry, not its actor: on a client a far supplier has none.
+	ACargoTubeStationDirectory* supplierDirectory = ACargoTubeStationDirectory::Get(this);
+	const int32 linkedSupplierId = ShownSupplierId();
+	const FCargoStationDirEntry* linkedSupplier = supplierDirectory && linkedSupplierId ? supplierDirectory->Find(linkedSupplierId) : nullptr;
 	const FText noSupplier = !linkedSupplier ? LOCTEXT("TripUnknown", "No supplier")
-		: linkedSupplier->GetMode() != ECargoStationMode::Supply ? LOCTEXT("TripLinkedOff", "Supplier not supplying")
+		: linkedSupplier->Mode != ECargoStationMode::Supply ? LOCTEXT("TripLinkedOff", "Supplier not supplying")
 		: LOCTEXT("TripLinkedNoRoute", "No route to supplier");
 	// Full cycle: undock, ride there, dock, load, undock, ride back, dock, unload.
 	const float roundTrip = station->GetRoundTripSeconds();
@@ -2089,7 +1991,7 @@ void UCargoTubeStationWidget::Refresh()
 				: LOCTEXT("ModeRequestText", "Request: {0} up to {1}, fetched by its pod from {2}; the output belt drains it"),
 			item ? UFGItemDescriptor::GetItemName(item) : (fluidStation ? LOCTEXT("NoFluidPicked", "(pick a fluid)") : LOCTEXT("NoItemPicked", "(pick an item)")),
 			AmountText(station, target),
-			linkedSupplier ? FText::FromString(linkedSupplier->GetStationName()) : LOCTEXT("ModeNearestSupplier", "the nearest supplier"))
+			!linkedName.IsEmpty() ? FText::FromString(linkedName) : LOCTEXT("ModeNearestSupplier", "the nearest supplier"))
 		: LOCTEXT("ModeOffText", "Standby: nothing comes in or goes out"));
 	mPortCard.Value->SetText(fluidStation
 		? (mode == ECargoStationMode::Supply ? LOCTEXT("PortFluidIn", "Pipe port: pulls fluid in (Supply)")
@@ -2411,7 +2313,7 @@ void UCargoTubeStationWidget::BuildHeaderTabs()
 
 	const TPair<FText, const TCHAR*> tabs[] = {
 		{LOCTEXT("Title", "Cargo Tube Station"), CargoTubeVanillaUI::TabIcon},
-		{LOCTEXT("TransportTab", "Pioneer Transport"), CargoTubeVanillaUI::TransportTabIcon},
+		{LOCTEXT("StationsTab", "Stations"), CargoTubeVanillaUI::StationsTabIcon},
 	};
 	constexpr float TabWidth = 240.f;
 	constexpr float TabHeight = 36.f;
@@ -2442,31 +2344,35 @@ void UCargoTubeStationWidget::RefreshHeaderTabs()
 void UCargoTubeStationWidget::SetActiveTab(int32 tab)
 {
 	tab = FMath::Clamp(tab, 0, 1);
-	if (tab == mActiveTab || !mTravel) return;
+	if (tab == mActiveTab || !mStations) return;
 	mActiveTab = tab;
-	const bool transport = tab == 1;
-	mCanvas->SetVisibility(transport ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
-	mTravel->SetShown(transport);
+	mCanvas->SetVisibility(tab == 0 ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	mStations->SetShown(tab == 1);
 	RefreshHeaderTabs();
 	// The player inventory beside the window belongs to the station tab.
-	if (mWindow) CallWith<FBoolProperty>(mWindow, TEXT("SetInventoryVisibility"), !transport);
+	if (mWindow) CallWith<FBoolProperty>(mWindow, TEXT("SetInventoryVisibility"), tab == 0);
 	CargoTubeSound::PlayUI(GetOwningPlayer(), CargoTubeSound::Click);
-	UE_LOG(LogCargoTube, Log, TEXT("Station UI: %s tab"), transport ? TEXT("pioneer transport") : TEXT("station"));
+	UE_LOG(LogCargoTube, Log, TEXT("Station UI: %s tab"), tab == 1 ? TEXT("stations") : TEXT("station"));
+}
+
+UCargoTubeTravelPanel* UCargoTubeStationWidget::ActiveMapPanel() const
+{
+	return mActiveTab == 1 ? mStations.Get() : nullptr;
 }
 
 void UCargoTubeStationWidget::OnGlobalPointerDown(const FVector2D& at)
 {
-	if (mTravel && mActiveTab == 1) mTravel->OnPointerDown(at);
+	if (UCargoTubeTravelPanel* panel = ActiveMapPanel()) panel->OnPointerDown(at);
 }
 
 void UCargoTubeStationWidget::OnGlobalPointerMove(const FVector2D& at, bool leftDown)
 {
-	if (mTravel && mActiveTab == 1) mTravel->OnPointerMove(at, leftDown);
+	if (UCargoTubeTravelPanel* panel = ActiveMapPanel()) panel->OnPointerMove(at, leftDown);
 }
 
 void UCargoTubeStationWidget::OnGlobalPointerUp(const FVector2D& at)
 {
-	if (mTravel && mActiveTab == 1) mTravel->OnPointerUp(at);
+	if (UCargoTubeTravelPanel* panel = ActiveMapPanel()) panel->OnPointerUp(at);
 }
 
 void UCargoTubeStationWidget::CloseWindow()

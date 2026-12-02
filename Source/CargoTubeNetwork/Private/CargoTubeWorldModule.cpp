@@ -3,6 +3,7 @@
 #include "CargoTubeCommand.h"
 #include "CargoTubeConstants.h"
 #include "CargoTubeNetwork.h"
+#include "CargoTubeStationDirectory.h"
 #include "FGResearchTree.h"
 #include "FGSchematic.h"
 
@@ -16,6 +17,8 @@ UCargoTubeWorldModule::UCargoTubeWorldModule()
 	// Without this SML never instantiates a native module, and silently so.
 	bRootModule = true;
 	mChatCommands.Add(ACargoTubeCommand::StaticClass());
+	// Every station for every client: on a client, TActorIterator only finds the stations near that player.
+	ModSubsystems.Add(ACargoTubeStationDirectory::StaticClass());
 }
 
 void UCargoTubeWorldModule::DispatchLifecycleEvent(ELifecyclePhase phase)

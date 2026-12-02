@@ -519,18 +519,25 @@ void ACargoTubeJunction::Book(ACargoPod* pod, int32 inPort, int32 outPort, float
 	// a pod slows to arrive on its slot (ACargoPod::JunctionLimit targets ahead / wait), and with arrival taken at the
 	// current speed the slot can never be sooner than that speed allows, so a pod that once slowed for another never
 	// sped up again and crawled the whole approach (seen in game 2026-11-29).
-	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(this);
-	const double top = FMath::Max(settings.PodMaxSpeedCmPerSec, CargoTube::PodMinSpeedCmPerSec);
+	const double top = FMath::Max(pod->GetMaxSpeed(), CargoTube::PodMinSpeedCmPerSec);
 	const double v0 = FMath::Clamp<double>(speed, CargoTube::PodMinSpeedCmPerSec, top);
-	const double accel = settings.PodAccelCmPerSec2;
+	const double accel = pod->GetAccel();
 	double travel;
+	double entrySpeed = v0;
 	if (accel <= KINDA_SMALL_NUMBER) travel = distanceToEntry / v0;
 	else
 	{
 		const double rampDistance = (top * top - v0 * v0) / (2.0 * accel);
-		travel = distanceToEntry <= rampDistance
-			? (FMath::Sqrt(v0 * v0 + 2.0 * accel * distanceToEntry) - v0) / accel
-			: (top - v0) / accel + (distanceToEntry - rampDistance) / top;
+		if (distanceToEntry <= rampDistance)
+		{
+			entrySpeed = FMath::Sqrt(v0 * v0 + 2.0 * accel * distanceToEntry);
+			travel = (entrySpeed - v0) / accel;
+		}
+		else
+		{
+			entrySpeed = top;
+			travel = (top - v0) / accel + (distanceToEntry - rampDistance) / top;
+		}
 	}
 	const double arrival = now + travel;
 	FBooking* booking = FindBooking(pod);
@@ -540,8 +547,18 @@ void ACargoTubeJunction::Book(ACargoPod* pod, int32 inPort, int32 outPort, float
 		booking->Pod = pod;
 		booking->Key = arrival;
 	}
+	else
+	{
+		// Planning order follows the pods: one that fell behind (held up by the pod ahead, a stop) lets the others go
+		// first instead of making them wait for it. A deadband keeps two pods arriving together from swapping every frame,
+		// and a pod that can no longer stop before the port keeps its place (nobody may be planned in front of it).
+		const double decel = FMath::Max<double>(pod->GetDecel(), KINDA_SMALL_NUMBER);
+		const bool committed = distanceToEntry <= v0 * v0 / (2.0 * decel) + CargoTube::JunctionReserveMarginCm;
+		if (!committed && FMath::Abs(arrival - booking->Key) > CargoTube::JunctionReorderSeconds) booking->Key = arrival;
+	}
 	booking->Path = PathIndex(inPort, outPort);
 	booking->Arrival = arrival;
+	booking->EntrySpeed = static_cast<float>(entrySpeed);
 	booking->DistanceToEntry = distanceToEntry;
 	booking->Speed = speed;
 	booking->Unsteady = unsteady;
@@ -580,15 +597,36 @@ void ACargoTubeJunction::Plan()
 {
 	mBookings.RemoveAll([](const FBooking& b) { return !b.Pod.IsValid(); });
 	const double now = GetWorld()->GetTimeSeconds();
-	// Inside first (they hold their paths already), then by arrival when first booked.
+	// Pods on one entry are in a queue and cannot pass each other, but their earliest arrivals ignore that (a pod stuck
+	// behind a slow one predicts as if the tube were empty). Make the order key rise along each queue, nearest the port
+	// first, so a leader is never planned behind the pod following it.
 	TArray<int32> order;
 	for (int32 i = 0; i < mBookings.Num(); ++i) order.Add(i);
 	order.Sort([this](int32 x, int32 y)
 	{
 		const FBooking& a = mBookings[x];
 		const FBooking& b = mBookings[y];
+		if (a.Path / MaxPorts != b.Path / MaxPorts) return a.Path / MaxPorts < b.Path / MaxPorts;
 		if (a.Inside != b.Inside) return a.Inside;
-		return a.Key < b.Key;
+		return a.DistanceToEntry < b.DistanceToEntry;
+	});
+	for (int32 k = 0; k < order.Num(); ++k)
+	{
+		FBooking& me = mBookings[order[k]];
+		me.OrderKey = me.Key;
+		if (k > 0 && !me.Inside)
+		{
+			const FBooking& ahead = mBookings[order[k - 1]];
+			if (!ahead.Inside && ahead.Path / MaxPorts == me.Path / MaxPorts) me.OrderKey = FMath::Max(me.OrderKey, ahead.OrderKey + 1e-3);
+		}
+	}
+	// Inside first (they hold their paths already), then by earliest arrival.
+	order.Sort([this](int32 x, int32 y)
+	{
+		const FBooking& a = mBookings[x];
+		const FBooking& b = mBookings[y];
+		if (a.Inside != b.Inside) return a.Inside;
+		return a.OrderKey < b.OrderKey;
 	});
 	for (int32 k = 0; k < order.Num(); ++k)
 	{
@@ -605,16 +643,21 @@ void ACargoTubeJunction::Plan()
 			const float release = GetReleaseDistance(other.Path, me.Path);
 			if (release < 0.f) continue;
 			// When the earlier pod passes its release point: from where it is (inside) or from its own planned entry, at
-			// the speed it will cross at (slower if it has to wait for its own slot).
-			double speed = FMath::Max(other.Speed, CargoTube::PodMinSpeedCmPerSec);
+			// the speed it will cross at. Not its speed now: a pod still accelerating crosses much faster than it goes
+			// now, and taking its current speed made pods wait for crossings long since over. Held up for its own slot,
+			// it crosses at no less than its average speed to the port (ACargoPod::JunctionLimit holds or eases off).
+			double speed;
 			double releaseAt;
 			if (other.Inside)
 			{
+				speed = FMath::Max(other.Speed, CargoTube::PodMinSpeedCmPerSec);
 				releaseAt = now + FMath::Max(0.f, release - other.Distance) / speed;
 			}
 			else
 			{
-				if (other.Planned > now + 0.01) speed = FMath::Min(speed, FMath::Max<double>(other.DistanceToEntry / (other.Planned - now), CargoTube::PodMinSpeedCmPerSec));
+				speed = FMath::Max(other.EntrySpeed, CargoTube::PodMinSpeedCmPerSec);
+				if (other.Planned - other.Arrival > CargoTube::JunctionSlotToleranceSeconds && other.Planned > now + 0.01)
+					speed = FMath::Min(speed, FMath::Max<double>(other.DistanceToEntry / (other.Planned - now), CargoTube::PodMinSpeedCmPerSec));
 				releaseAt = other.Planned + release / speed;
 			}
 			// Pods from the same entry are spaced by following already (and by the release distance); no time margin, or
@@ -628,7 +671,7 @@ void ACargoTubeJunction::Plan()
 	}
 }
 
-double ACargoTubeJunction::GetPlannedEntry(const ACargoPod* pod)
+double ACargoTubeJunction::GetPlannedEntry(const ACargoPod* pod, double* out_delay)
 {
 	if (mPlannedFrame != GFrameCounter)
 	{
@@ -636,22 +679,36 @@ double ACargoTubeJunction::GetPlannedEntry(const ACargoPod* pod)
 		Plan();
 	}
 	const FBooking* booking = FindBooking(pod);
+	if (out_delay) *out_delay = booking ? FMath::Max(0.0, booking->Planned - booking->Arrival) : 0.0;
 	return booking ? booking->Planned : TNumericLimits<double>::Max();
 }
 
-bool ACargoTubeJunction::HasExitRoom(int32 outPort, float speed) const
+float ACargoTubeJunction::GetExitFollowLimit(int32 outPort, float distanceToExit, float decel) const
 {
 	int32 end;
 	const ACargoTubeBuildable* tube = GetTubeAtPort(outPort, end);
-	if (!tube) return true;
+	if (!tube) return TNumericLimits<float>::Max();
 	// Leaving through tube end 0 means travelling towards +distance, through end 1 towards -distance.
 	const int8 direction = end == 0 ? 1 : -1;
 	const float portDistance = end == 0 ? 0.f : tube->GetTubeLength();
-	bool room = true;
+	// The same rule as ACargoPod::FollowLimit, measured along the route through the port: close in no faster than we can
+	// still brake to the other pod's speed a following gap behind it.
+	float limit = TNumericLimits<float>::Max();
 	ACargoPod::ForEachPodOnTube(GetWorld(), tube, [&](const ACargoPod* other, float distance, int8 otherDirection, bool)
 	{
-		if (otherDirection == direction && (distance - portDistance) * direction < CargoTube::JunctionExitRoomCm
-			&& other->GetSpeedCmPerSec() < speed) room = false;
+		if (otherDirection != direction) return;
+		const float past = (distance - portDistance) * direction;
+		if (past < 0.f) return;
+		const float otherSpeed = other->GetSpeedCmPerSec();
+		const float gap = FMath::Max(0.f, distanceToExit) + past - CargoTube::PodLengthCm - CargoTube::PodFollowGapCm;
+		limit = FMath::Min(limit, gap <= 0.f ? otherSpeed : FMath::Sqrt(FMath::Square(otherSpeed) + 2.f * decel * gap));
 	});
-	return room;
+	return limit;
+}
+
+bool ACargoTubeJunction::HasExitRoom(int32 inPort, int32 outPort, float speed, float decel) const
+{
+	// A pod at the port that obeyed GetExitFollowLimit on the approach is at or under it; a little slack for the pod
+	// ahead having braked since last frame (inside, the pod keeps following and brakes too).
+	return speed <= GetExitFollowLimit(outPort, GetCrossingLength(inPort, outPort), decel) * 1.02f + 10.f;
 }

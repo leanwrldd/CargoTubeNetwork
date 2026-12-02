@@ -128,7 +128,7 @@ FString ACargoPod::StartPassengerTrip(APlayerController* pc, ACargoTubeStation* 
 	pod->mLegIndex = 0;
 	pod->mLegDistance = pod->mLegs[0].From;
 	pod->mPassengerRouteLength = FMath::Max(length, 1.f);
-	const float ride = RideSeconds(length, 0.f, settings.PodMaxSpeedCmPerSec, settings.PodAccelCmPerSec2, settings.PodDecelCmPerSec2);
+	const float ride = RideSeconds(length, 0.f, pod->GetMaxSpeed(), pod->GetAccel(), pod->GetDecel());
 	// Generous: junction waits and slow pods ahead can stretch a ride, but never forever.
 	pod->mPassengerTimeout = 120.f + ride * 4.f + settings.PodDockSeconds * 4.f;
 	pod->BoardPassenger(character);
@@ -230,7 +230,7 @@ void ACargoPod::UpdatePassengerEta()
 	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(this);
 	const float remaining = RemainingRouteDistance();
 	mPassengerProgress = FMath::Clamp(1.f - remaining / FMath::Max(mPassengerRouteLength, 1.f), 0.f, 1.f);
-	float eta = RideSeconds(remaining, mSpeed, settings.PodMaxSpeedCmPerSec, settings.PodAccelCmPerSec2, settings.PodDecelCmPerSec2);
+	float eta = RideSeconds(remaining, mSpeed, GetMaxSpeed(), GetAccel(), GetDecel());
 	if (mState != ECargoPodState::PassengerRide) eta += settings.PodDockSeconds;   // still to undock
 	eta += settings.PodDockSeconds;   // docking at the destination
 	// Round to whole seconds before replicating, so it only sends when the shown value changes.
@@ -493,7 +493,7 @@ void ACargoPod::TickRideCamera(float dt)
 		mRideArm->SetRelativeRotation(FRotator(ChasePitchDeg + pitch, yaw, 0.f));
 	}
 	// Speed kick: the view widens towards top speed.
-	const float maxSpeed = FMath::Max(FCargoTubeSettings::Get(this).PodMaxSpeedCmPerSec, 1.f);
+	const float maxSpeed = FMath::Max(GetMaxSpeed(), 1.f);
 	const float wanted = BaseFov + SpeedFovKick * FMath::Clamp(GetSpeedCmPerSec() / maxSpeed, 0.f, 1.f);
 	mRideCamera->SetFieldOfView(FMath::FInterpTo(mRideCamera->FieldOfView, wanted, dt, 2.5f));
 }

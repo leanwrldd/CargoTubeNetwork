@@ -184,13 +184,24 @@ same crash; its partner whitelist stays, as it is still correct.
     straights and left turns conflict near the middle. Pods from the same entry only need the one ahead 8.2 m in
     (they are spaced by following already).
   - *Safety rule* (`CanEnter`, at the entry port): no pod inside on a conflicting path short of its release point,
-    and no pod slower than us within 13 m of the port in our exit lane (`JunctionExitRoomCm`). Pods inside never
+    and the pod can still keep its following distance behind the exit lane (`HasExitRoom`). Pods inside never
     stop, so this cannot deadlock. It holds whatever the predictions do.
-  - *Flow.* A pod books its path once within stopping distance + 20 m + 2 s of travel. Each frame the junction
-    plans entry times in first-booked arrival order, keeping 0.25 s between conflicting pods (+0.25 s if either is
-    accelerating or braking; none between pods from the same entry). A pod whose slot is later than its arrival
-    slows just enough to arrive on time (speed = distance / time to slot) instead of stopping. Misprediction only
-    costs a stop at the port.
+  - *Flow* (smarter approach 2026-12-01, user report: "pods slow down at junctions most of the time"). Pods take ~30 s
+    to reach top speed, so every needless slowdown costs many seconds. A pod books its path within stopping distance +
+    20 m + 10 s of travel (was 2 s: a yield squeezed into the last ~100 m was a big dip and a long climb back; spread
+    over the approach it is a few km/h). Each frame the junction plans entry times in order of earliest possible
+    arrival (full acceleration up to top speed), keeping 0.25 s between conflicting pods (+0.25 s if either is
+    accelerating or braking; none between pods from the same entry). The order follows the pods: one that falls
+    behind is overtaken once another would arrive 0.5 s sooner (`JunctionReorderSeconds`), never once it can no longer
+    stop, and pods queued on one entry keep their physical order. An earlier pod's release time uses the speed it
+    will cross at, not its speed now (an accelerating pod used to block slots long after it had crossed).
+    A pod whose slot is within 0.05 s of its earliest arrival is not slowed at all (it used to be capped at its average
+    speed to the port, so accelerating pods crossed slow and cruising ones dropped to the accelerating tier). Early for
+    its slot, it holds its speed while that still gets it there no sooner, then accelerates again; otherwise it eases
+    off to distance / time to slot. Misprediction only costs a stop at the port.
+  - *Exit following.* Approaching and inside, a pod keeps a following distance (as on a tube) to the pods ahead in
+    its exit lane, measured through the crossing (`GetExitFollowLimit`). Replaces the old all-or-nothing rule (any
+    pod slower than us within 13 m of the exit = brake to a stop), which also fought the planner's merge spacing.
   - A pod books one junction at a time (the next one on its route) and releases it out of the far port, on abort,
     on a new route, and when destroyed. Not saved.
 - **Pod following** (same date): pods find the pods on their own tube from a per-frame index (one pass over all
@@ -269,8 +280,8 @@ User ask: build stations on their own, then connect tubes. Spec: `docs/superpowe
 - **Supply** takes no item: its port is an input and it accepts anything the belt brings (no slot filter),
   and offers every item it holds. **Request** picks one item and a target; its port is an output that drains
   the station. **Off** (the UI's standby switch) moves nothing.
-- A Request station's pod looks for the nearest Supply station that **holds** the requested item (stock > 0 of
-  it), by route length, and loads only that item. `Configure` keeps the item on a Supply station (ignored there),
+- A Request station's pod picks a Supply station that **holds** the requested item and loads only that item
+  (automatic choice: see "Supplier choice" below; it was the nearest holder until 2026-12-01). `Configure` keeps the item on a Supply station (ignored there),
   so switching back to Request remembers it. Old saves with an item on a Supply station load fine; it is ignored.
 - `mLastActiveMode` (saved, replicated, defaults to Supply on old saves) is what standby returns to.
 - `/ct supply` takes no item (one is accepted and ignored), `/ct request <target> <item>` is unchanged,
@@ -293,6 +304,26 @@ can serve any number of linked and automatic requesters.
   Configure); only the requester must be within reach. The trip readout says "Supplier not supplying" or
   "No route to supplier" when a link cannot be served.
 - `/ct link <station name>` (exact, or a unique partial match) and `/ct link auto`; `/ct info` shows the supplier.
+
+## Supplier choice (2026-12-01; untested in game)
+
+Automatic requesters used to take the nearest Supply station with stock > 0, so a pod would ride out for the last
+3 items of a nearby station while a full one sat slightly further on, and every pod chased the same station.
+- **Reservations.** A pod heading for a supplier holds its planned load there (`mPlannedLoad` while `mSupplier` is
+  that station; `ACargoTubeStation::GetReservedStock` sums them, per item, over all pods). Other pods count only the
+  *spare* stock (held minus reserved). The plan is capped at the spare stock, so the rest of the shortage stays open
+  and a second pod can fetch it from another station at the same time. Loading clears the plan.
+- **Score.** `ChooseSupplier` takes the station with the most items per second of round trip:
+  `min(spare, want) / (2 * route / top speed + 2 * (rest + 2 dock moves))`. A full station a bit further on beats a
+  nearby one that is nearly empty; ties go to the shorter route. Linked stations still mean that one or nothing, but
+  a pod now waits when another pod already has the linked station's stock spoken for.
+- **Top-ups.** After a stop, an automatic pod that still has room while its station is still short may go on to
+  another Supply station (`ContinueTrip` / `ChooseTopUpSupplier`), up to `CargoTube::PodMaxSupplierStops` (3)
+  stations per trip. It does so only if the detour (`there + home->s - straight home`, plus one stop) brings
+  items at least as fast as a separate full trip from home to that station would; otherwise it goes home and a later
+  trip uses the score above. The station it just left is skipped.
+- A stop where nothing was loaded (stock taken meanwhile) skips the rest and moves straight on.
+- Estimates (`ChooseSupplier(false)` without a pod) ignore reservations and fall back to the nearest Supply station.
 
 ## Station modules (user decisions 2026-11-22; tested in game, single player, 0.2.0)
 
@@ -529,6 +560,12 @@ carries the pioneer there.
 - **List** (left): departing-from card, search, destinations sorted by route length. Route length and ride time
   (`EstimateTravelSeconds` + 2 dock moves + boarding) need the tube links, so only single player and the host have
   them. Clients see the straight-line distance. Unreachable stations are greyed and sorted last.
+- **Renaming** (2026-12-02; builds, not tested in game). The "This station" card's name and the picked station's name
+  in the bottom bar are `UEditableText` fields; Enter or clicking away renames, Esc reverts, empty keeps the old name.
+  This station goes through `RequestSetName`. Any other station goes by directory Id through `RequestRenameStation` /
+  `Server_RenameStation`, which needs the player in reach of the window's station, not the renamed one, since a client
+  has no actor for a far station. Optimistic: the new name shows at once in the list, map and bottom bar
+  (`mPendingNames`). It is dropped when the directory shows it, and rolled back with an error after 8 s if it never does.
 - **Trip** (server, `ACargoPod::StartPassengerTrip`, `CargoPodPassenger.cpp`). Checks: in reach (50 m), alive, not
   driving or already riding, both stations on tubes, origin powered, a route exists. A pod of the origin's
   `mPodClass` spawns in the origin's dock with `mPassengerTrip` set. It runs `TickPassenger` instead of the cargo
@@ -536,6 +573,25 @@ carries the pioneer there.
   States, appended: `PassengerBoarding` (0.9 s, the camera blends out), Undocking, `PassengerRide`, Docking,
   `PassengerArrived` (2 s, then the pod is destroyed). **Passenger pods never claim docks**, so a parked cargo pod
   cannot hold a pioneer in the tube; the two may overlap in a dock for a moment.
+- **Overtaking** (2026-12-02; builds, NOT tested in game). At 2x speed a pioneer pod used to end up stuck behind any
+  cruising cargo pod, since both cruise in the bottom tier. A middle lane for pioneers was considered and dropped: the
+  divider sits on the axis, three 4.27 m pods do not fit across the tube at tier height, one lane would carry both
+  directions head on, and docking from the middle crosses the cargo lane. Instead a pioneer pod passes in the other tier
+  of its own lane (`ACargoPod::UpdateOvertake`, pioneer pods only, tubes only). It switches when a pod slower than the
+  speed it wants (cruise and stop limits) is within the distance it would need to brake to that pod's speed, plus the
+  following gap, the 15 m switch and `PodOvertakeMarginCm` (20 m), and the other tier is clear beside and behind it and
+  gets it further. Behind counts a closing pod's braking distance (another pioneer). It goes back to the speed rule's
+  tier once that tier is clear beside and behind and nothing slow is close ahead in it. It never reconsiders mid-switch.
+  `mBottomTier` stays the speed rule's tier (junction booking reads it as "unsteady"); `mOvertakeTier` overrides what is
+  drawn. Through a junction the decision is held.
+- **Clear tier before switching** (2026-12-02, all pods; builds, NOT tested in game). A tier switch used to start
+  whenever the speed rule said so, so a pod braking for a stop could climb into one passing beside it. Now
+  `mTierHeadingBottom` is the tier a pod actually eases towards. It only takes the wanted tier (`mOvertakeTier`, else
+  `mBottomTier`) when `ScanTier` finds nothing beside the pod in that tier, nor close enough behind that it would be cut
+  off (a closing pod's braking distance included). Otherwise the pod stays put and tries again next tick; following
+  still works because it goes by drawn heights. Turning back mid-switch is always allowed, since the pod still fills the
+  tier it is leaving. `UpdateOvertake` decides from the heading, not the wanted tier. Not covered: pods on two
+  different tubes (the lane index is per tube), and inside junctions, where tiers are not tracked.
 - **Seating.** On the server the pioneer is hidden, with collision off and `DisableMovement`, attached to the pod
   (snap location), and `bIgnoreClientMovementErrorChecksAndCorrection` set for the ride. Equipment attached to them is
   hidden too, then shown again. Getting out: detach, `TeleportTo` the exit, `MOVE_Falling`, corrections back on. The exit

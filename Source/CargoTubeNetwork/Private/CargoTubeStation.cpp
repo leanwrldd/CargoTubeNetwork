@@ -1030,6 +1030,11 @@ void ACargoTubeStation::OnRep_ClampPitch()
 	PoseClamp(this, mClampPitch);
 }
 
+bool ACargoTubeStation::HasLegs() const
+{
+	return mFreeStanding && mLegLengths.Num() == CargoTube::StationLegCount;
+}
+
 void ACargoTubeStation::OnRep_LegLengths()
 {
 	// Replicated before BeginPlay on a fresh client actor: BeginPlay makes and poses the legs then.
@@ -1258,24 +1263,77 @@ void ACargoTubeStation::SetLinkedSupplier(ACargoTubeStation* supplier)
 		supplier ? *FString::Printf(TEXT("linked to %s (%s)"), *supplier->GetStationName(), *supplier->GetName()) : TEXT("automatic"));
 }
 
-ACargoTubeStation* ACargoTubeStation::ChooseSupplier(bool mustHoldItem, TArray<FCargoTubeLeg>* outLegs, float* outLength) const
+void ACargoTubeStation::GetActiveSuppliers(TArray<ACargoTubeStation*>& out) const
+{
+	out.Reset();
+	if (mMode != ECargoStationMode::Request) return;
+	for (const ACargoPod* pod : mPods)
+		if (IsValid(pod))
+			if (ACargoTubeStation* supplier = pod->GetSupplier(); IsValid(supplier)) out.AddUnique(supplier);
+	if (out.IsEmpty())
+		if (ACargoTubeStation* current = GetCurrentSupplier()) out.Add(current);
+}
+
+namespace
+{
+	/** What one stop at a supplier costs besides the ride: docking in and out, and the rest there. */
+	float SupplierStopSeconds(const FCargoTubeSettings& settings)
+	{
+		return settings.PodTransferSeconds + 2.f * CargoTube::DockMoveSeconds;
+	}
+}
+
+int32 ACargoTubeStation::GetReservedStock(TSubclassOf<UFGItemDescriptor> item, const ACargoPod* except) const
+{
+	if (!item) return 0;
+	int32 reserved = 0;
+	for (TActorIterator<ACargoPod> it(GetWorld()); it; ++it)
+		if (*it != except) reserved += it->GetPendingPickupAt(this, item);
+	return reserved;
+}
+
+ACargoTubeStation* ACargoTubeStation::ChooseSupplier(bool mustHoldItem, TArray<FCargoTubeLeg>* outLegs, float* outLength,
+	const ACargoPod* forPod) const
 {
 	if (!mTube.IsValid()) return nullptr;
+	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(this);
+	const float speed = FMath::Max(1.f, settings.PodMaxSpeedCmPerSec);
+	// A round trip: there and back at top speed, a stop at the supplier and one at home (same cost, the unload rest).
+	const float fixedSeconds = 2.f * SupplierStopSeconds(settings);
+	const int32 capacity = mItem ? FMath::Max(1, UFGItemDescriptor::GetStackSize(mItem) * settings.PodCapacityStacks) : 0;
+	const int32 want = FMath::Clamp(forPod ? GetShortageFor(forPod) : GetShortage(), 1, FMath::Max(1, capacity));
+
+	// Best by items per second of round trip, so a nearby station with a handful left loses to a full one a bit
+	// further on, and pods spread over the suppliers instead of all chasing the nearest one's last items.
 	ACargoTubeStation* best = nullptr;
-	bool bestHolds = false;
-	float bestLength = TNumericLimits<float>::Max();
-	TArray<FCargoTubeLeg> bestLegs, legs;
+	float bestRate = -1.f, bestLength = TNumericLimits<float>::Max();
+	TArray<FCargoTubeLeg> bestLegs;
+	// No station with stock to spare (estimates only): the nearest Supply station at all.
+	ACargoTubeStation* nearest = nullptr;
+	float nearestLength = TNumericLimits<float>::Max();
+	TArray<FCargoTubeLeg> nearestLegs, legs;
 	auto consider = [&](ACargoTubeStation* s)
 	{
 		if (!s || s == this || s->GetMode() != ECargoStationMode::Supply || !s->GetTube() || s->IsFluidStation() != IsFluidStation()) return;
-		const bool holds = mItem && s->GetStockOf(mItem) > 0;
-		if ((mustHoldItem && !holds) || (bestHolds && !holds)) return;
+		const int32 spare = mItem ? s->GetStockOf(mItem) - (forPod ? s->GetReservedStock(mItem, forPod) : 0) : 0;
+		if (spare <= 0 && (mustHoldItem || best)) return;
 		const float length = CargoTubeRouting::FindPath(mTube.Get(), mTubeDistance, s->GetTube(), s->GetTubeDistance(), &legs);
 		if (length < 0.f || legs.IsEmpty()) return;
-		if ((holds && !bestHolds) || length < bestLength)
+		if (spare <= 0)
+		{
+			if (length < nearestLength)
+			{
+				nearest = s;
+				nearestLength = length;
+				nearestLegs = legs;
+			}
+			return;
+		}
+		const float rate = FMath::Min(spare, want) / (2.f * length / speed + fixedSeconds);
+		if (rate > bestRate || (FMath::IsNearlyEqual(rate, bestRate) && length < bestLength))
 		{
 			best = s;
-			bestHolds = holds;
+			bestRate = rate;
 			bestLength = length;
 			bestLegs = legs;
 		}
@@ -1283,10 +1341,55 @@ ACargoTubeStation* ACargoTubeStation::ChooseSupplier(bool mustHoldItem, TArray<F
 	// Linked: that station or nothing (the pod waits rather than falling back to another supplier).
 	if (ACargoTubeStation* linked = GetLinkedSupplier()) consider(linked);
 	else for (TActorIterator<ACargoTubeStation> it(GetWorld()); it; ++it) consider(*it);
+	if (!best && !mustHoldItem && nearest)
+	{
+		best = nearest;
+		bestLength = nearestLength;
+		bestLegs = MoveTemp(nearestLegs);
+	}
 	if (best)
 	{
 		if (outLegs) *outLegs = MoveTemp(bestLegs);
 		if (outLength) *outLength = bestLength;
+	}
+	return best;
+}
+
+ACargoTubeStation* ACargoTubeStation::ChooseTopUpSupplier(const ACargoTubeBuildable* fromTube, float fromDistance, const ACargoTubeStation* current,
+	int32 want, const ACargoPod* pod, TArray<FCargoTubeLeg>& outLegs) const
+{
+	if (!mTube.IsValid() || !fromTube || !mItem || want <= 0 || GetLinkedSupplier()) return nullptr;
+	const FCargoTubeSettings& settings = FCargoTubeSettings::Get(this);
+	const float speed = FMath::Max(1.f, settings.PodMaxSpeedCmPerSec);
+	const float stopSeconds = SupplierStopSeconds(settings);
+	const int32 capacity = FMath::Max(1, UFGItemDescriptor::GetStackSize(mItem) * settings.PodCapacityStacks);
+	ACargoTubeBuildable* from = const_cast<ACargoTubeBuildable*>(fromTube);
+	// Going home straight from here: the detour is measured against this.
+	const float direct = CargoTubeRouting::FindPath(from, fromDistance, mTube.Get(), mTubeDistance, nullptr);
+
+	ACargoTubeStation* best = nullptr;
+	float bestRate = -1.f;
+	TArray<FCargoTubeLeg> legs;
+	for (TActorIterator<ACargoTubeStation> it(GetWorld()); it; ++it)
+	{
+		ACargoTubeStation* s = *it;
+		if (!s || s == this || s == current || s->GetMode() != ECargoStationMode::Supply || !s->GetTube() || s->IsFluidStation() != IsFluidStation())
+			continue;
+		const int32 spare = s->GetStockOf(mItem) - s->GetReservedStock(mItem, pod);
+		if (spare <= 0) continue;
+		const float there = CargoTubeRouting::FindPath(from, fromDistance, s->GetTube(), s->GetTubeDistance(), &legs);
+		if (there < 0.f || legs.IsEmpty()) continue;
+		// From home to s; also stands in for s back home (lanes run both ways along the same tubes).
+		const float fromHome = CargoTubeRouting::FindPath(mTube.Get(), mTubeDistance, s->GetTube(), s->GetTubeDistance(), nullptr);
+		if (fromHome < 0.f) continue;
+		const float detour = FMath::Max(0.f, there + fromHome - FMath::Max(0.f, direct));
+		const float rate = FMath::Min(spare, want) / (detour / speed + stopSeconds);
+		// Worth it only if it beats fetching from s on a trip of its own later, which brings a full load.
+		const float freshRate = FMath::Min(spare, capacity) / (2.f * fromHome / speed + 2.f * stopSeconds);
+		if (rate < freshRate || rate <= bestRate) continue;
+		best = s;
+		bestRate = rate;
+		outLegs = legs;
 	}
 	return best;
 }
